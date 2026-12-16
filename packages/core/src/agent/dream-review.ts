@@ -20,6 +20,16 @@ export const DREAM_COMMIT_PREFIX = "dream:";
 export const DREAM_BRANCH_PREFIX = "dream/";
 
 /**
+ * Where a review came from. `dream` is an unattended dream run in review
+ * mode. `proposal` is a write an agent made with a propose-only token
+ * (AUTH_TOKEN_PROPOSE): it waits here like a dream until a human accepts it.
+ */
+export type ReviewKind = "dream" | "proposal";
+
+/** Subject prefix of a proposal's review commit; how a proposal is told apart from a dream. */
+export const PROPOSAL_TITLE_PREFIX = `${DREAM_COMMIT_PREFIX} proposal:`;
+
+/**
  * How a dream lands (issue #34). `apply` commits straight into the live
  * bundle. `review` runs the dream for real in a separate git worktree and
  * leaves its commits on a dream/<id> branch; nothing the server reads changes
@@ -39,6 +49,8 @@ export interface DreamReview {
   /** The part after dream/, e.g. "20261014-031255". */
   id: string;
   branch: string;
+  /** A dream run, or an agent's proposal. */
+  kind: ReviewKind;
   createdAt: string;
   /** First line of the review commit: counts and the start of the summary. */
   title: string;
@@ -294,6 +306,7 @@ export class DreamReviews {
     return {
       id,
       branch,
+      kind: title.trim().startsWith(PROPOSAL_TITLE_PREFIX) ? "proposal" : "dream",
       createdAt: createdAt.trim(),
       title: title.trim(),
       summary: (body ?? "").trim(),
@@ -423,8 +436,7 @@ export async function runInDreamWorktree(
       const wgit = simpleGit(wt);
       await wgit.raw(["commit", "--allow-empty", "-m", outcome.title, "-m", outcome.body]);
       const head = (await wgit.revparse(["HEAD"])).trim();
-      branch = await freeBranchName(git);
-      await git.raw(["branch", branch, head]);
+      branch = await createFreeBranch(git, head);
     }
   } finally {
     // The run's trace was written in the worktree; keep it with the live
@@ -437,12 +449,25 @@ export async function runInDreamWorktree(
   return { branch };
 }
 
-async function freeBranchName(git: SimpleGit): Promise<string> {
+/**
+ * Create dream/<timestamp>[-n] at `head` and return its name. Proposals can
+ * finish in the same second, so a name taken between the check and the
+ * create is not an error: try the next suffix.
+ */
+async function createFreeBranch(git: SimpleGit, head: string): Promise<string> {
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
-  for (let n = 1; ; n++) {
+  for (let n = 1; n <= 100; n++) {
     const name = `${DREAM_BRANCH_PREFIX}${stamp}${n === 1 ? "" : `-${n}`}`;
-    if (!(await refExists(git, `refs/heads/${name}`))) return name;
+    if (await refExists(git, `refs/heads/${name}`)) continue;
+    try {
+      await git.raw(["branch", name, head]);
+      return name;
+    } catch (err) {
+      if (await refExists(git, `refs/heads/${name}`)) continue; // lost the race
+      throw err;
+    }
   }
+  throw new Error("could not find a free review branch name");
 }
 
 /**

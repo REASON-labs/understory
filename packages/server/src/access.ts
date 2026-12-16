@@ -12,8 +12,14 @@ import { tokenMatches } from "./auth.js";
  * waiting for a human (dream reviews). Once it is set, the full token loses
  * those routes, so an agent holding AUTH_TOKEN can propose changes but can
  * never approve its own work.
+ *
+ * `propose` comes from a fourth token (AUTH_TOKEN_PROPOSE). It reads like
+ * `read`, and it may also call the write tools that only add or change
+ * knowledge (PROPOSE_TOOLS); those run in a copy of the bundle and wait as a
+ * review for a human to accept, so nothing it does reaches the live memory
+ * on its own. It cannot forget anything and has no write access over /api.
  */
-export type Access = "full" | "read" | "approve";
+export type Access = "full" | "read" | "approve" | "propose";
 
 /** The MCP tools that never change the bundle. Everything else needs `full`. */
 export const READ_TOOLS: ReadonlySet<string> = new Set([
@@ -28,6 +34,19 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
 
 export const isReadTool = (name: string): boolean => READ_TOOLS.has(name);
 
+/**
+ * Write tools a propose-only caller may call. Their changes become a review
+ * instead of landing. memory_forget is left out: retracting is the owner's.
+ */
+export const PROPOSE_TOOLS: ReadonlySet<string> = new Set(["memory_add", "memory_update", "memory_maintain"]);
+
+/** Whether a caller with this access may call the named MCP tool. */
+export function mayCallTool(access: Access, name: string): boolean {
+  if (access === "full") return true;
+  if (isReadTool(name)) return true;
+  return access === "propose" && PROPOSE_TOOLS.has(name);
+}
+
 export interface AuthConfig {
   /** Full-access token; undefined means the server is open. */
   full?: string;
@@ -38,6 +57,8 @@ export interface AuthConfig {
    * token that may use the approval routes (APPROVAL_ROUTES).
    */
   approve?: string;
+  /** Propose-only token; only valid together with `full`. */
+  propose?: string;
 }
 
 /**
@@ -48,6 +69,7 @@ export function resolveAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthCon
   const full = env.AUTH_TOKEN?.trim() || undefined;
   const readOnly = env.AUTH_TOKEN_READONLY?.trim() || undefined;
   const approve = env.AUTH_TOKEN_APPROVE?.trim() || undefined;
+  const propose = env.AUTH_TOKEN_PROPOSE?.trim() || undefined;
   if (!full && env.AUTH_REQUIRED === "true") {
     throw new Error("AUTH_REQUIRED=true but AUTH_TOKEN is unset — refusing to start open.");
   }
@@ -70,7 +92,16 @@ export function resolveAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthCon
   if (approve && (approve === full || approve === readOnly)) {
     throw new Error("AUTH_TOKEN_APPROVE must differ from AUTH_TOKEN and AUTH_TOKEN_READONLY.");
   }
-  return { full, readOnly, approve };
+  if (propose && !full) {
+    // Open server: everyone already writes for real, so proposing would protect nothing.
+    throw new Error(
+      "AUTH_TOKEN_PROPOSE is set but AUTH_TOKEN is not — the server would be open to everyone with full access. Set AUTH_TOKEN too."
+    );
+  }
+  if (propose && (propose === full || propose === readOnly || propose === approve)) {
+    throw new Error("AUTH_TOKEN_PROPOSE must differ from AUTH_TOKEN, AUTH_TOKEN_READONLY and AUTH_TOKEN_APPROVE.");
+  }
+  return { full, readOnly, approve, propose };
 }
 
 /** Which access a presented token grants, or null when it grants none. */
@@ -79,6 +110,7 @@ export function accessFor(provided: string, config: AuthConfig): Access | null {
   if (tokenMatches(provided, config.full)) return "full";
   if (config.readOnly && tokenMatches(provided, config.readOnly)) return "read";
   if (config.approve && tokenMatches(provided, config.approve)) return "approve";
+  if (config.propose && tokenMatches(provided, config.propose)) return "propose";
   return null;
 }
 
@@ -113,17 +145,19 @@ export function calledTools(body: unknown): string[] {
  * was filtered, and answers 403 rather than a protocol-level "unknown tool".
  */
 export function mcpAccessGuard(req: Request, res: Response, next: NextFunction): void {
+  const access = (res.locals.access as Access | undefined) ?? "full";
   // The approval token approves over /api only; on /mcp it is read-only.
-  if (res.locals.access !== "read" && res.locals.access !== "approve") return next();
-  const denied = calledTools(req.body).filter((n) => !isReadTool(n));
+  const effective: Access = access === "approve" ? "read" : access;
+  const denied = calledTools(req.body).filter((n) => !mayCallTool(effective, n));
   if (denied.length === 0) return next();
   const id = (Array.isArray(req.body) ? req.body[0] : req.body)?.id ?? null;
+  const what = effective === "propose" ? "is propose-only" : "is read-only";
   res.status(403).json({
     jsonrpc: "2.0",
     id,
     error: {
       code: -32003,
-      message: `forbidden: this token is read-only and cannot call ${denied.map((n) => n || "(unnamed)").join(", ")}`,
+      message: `forbidden: this token ${what} and cannot call ${denied.map((n) => n || "(unnamed)").join(", ")}`,
     },
   });
 }
@@ -138,9 +172,10 @@ export function apiAccessGuard(req: Request, res: Response, next: NextFunction):
   const access = res.locals.access as Access | undefined;
   const reading = req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS";
   const approval = isApprovalRoute(req.method, req.path);
-  if (access === "read") {
+  if (access === "read" || access === "propose") {
+    // A propose-only token proposes over /mcp; over /api it only reads.
     if (reading) return next();
-    return void res.status(403).json({ error: "forbidden: this token is read-only", access: "read" });
+    return void res.status(403).json({ error: `forbidden: this token is ${access === "read" ? "read-only" : "propose-only"}`, access });
   }
   if (access === "approve") {
     if (reading || approval) return next();

@@ -26,6 +26,7 @@ services:
       AUTH_REQUIRED: ${AUTH_REQUIRED:-}
       AUTH_TOKEN_READONLY: ${AUTH_TOKEN_READONLY:-}
       AUTH_TOKEN_APPROVE: ${AUTH_TOKEN_APPROVE:-}
+      AUTH_TOKEN_PROPOSE: ${AUTH_TOKEN_PROPOSE:-}
       # Profiles (several isolated memories, one API key each): mount a volume
       # at /profiles and uncomment. See "Profiles" in the README.
       #PROFILES_ROOT: /profiles

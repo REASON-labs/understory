@@ -18,9 +18,12 @@ export function mcpRouter(kb: KnowledgeBase): Router {
     const abortRequest = () => requestAbort.abort();
     req.once("aborted", abortRequest);
 
-    // A read-only caller's server lists (and runs) only the read tools.
+    // A read-only caller's server lists (and runs) only the read tools; a
+    // propose-only caller's also lists the writes it may propose.
+    const access = res.locals.access ?? "full";
     const server = await buildMcpServer(kb, requestAbort.signal, {
-      readOnly: res.locals.access === "read" || res.locals.access === "approve",
+      readOnly: access === "read" || access === "approve",
+      propose: access === "propose",
     });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined, // stateless

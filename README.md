@@ -231,6 +231,30 @@ AUTH_TOKEN_APPROVE=$(openssl rand -hex 24)    # the only token that can accept o
 
 With it unset, `AUTH_TOKEN` approves as before. The web UI asks for the approval token the first time you accept or reject, and keeps it for that browser tab only. It needs `AUTH_TOKEN` as well and must differ from the other two tokens. Not available in profile mode.
 
+#### Propose token
+
+An agent you want to learn from, but not to change the memory on its own (a nightly job, a new
+agent you are still trying out), gets a fourth token:
+
+```bash
+AUTH_TOKEN_PROPOSE=$(openssl rand -hex 24)    # writes wait as a review instead of landing
+```
+
+With it, `memory_add`, `memory_update` and `memory_maintain` run as usual, but in a copy of the
+memory: a run that changes something is kept as a review on a `dream/*` branch, next to the
+dream reviews, and the tool answers `PROPOSED, NOT APPLIED. Review <id> waits…`. Nothing it
+proposes shows up in queries until a person accepts it in the web UI's Reviews panel (marked
+"Agent proposal"). A failed run leaves nothing behind. The token can also use every read tool
+and read over `/api`, but it cannot call `memory_forget`, chat in the web UI, use the file API,
+or accept its own proposals. Pair it with `AUTH_TOKEN_APPROVE` so the agents that hold
+`AUTH_TOKEN` cannot accept them either.
+
+Proposals need `GIT_AUTOCOMMIT=true` (a proposal is a git branch); without it the write tools
+refuse. Unlike dream reviews, any number of proposals can wait at once, and a pending proposal
+does not pause dreaming. Two proposals that change the same concept are each checked when
+accepted, and the second answers `conflict` if the first changed it since. It needs `AUTH_TOKEN`
+as well and must differ from the other tokens. Not available in profile mode.
+
 ### Exact file API
 
 `memory_add` and `memory_update` hand your text to the agent, which decides where it goes. A
@@ -522,7 +546,8 @@ curl -X POST localhost:3800/api/dream/reviews/<id>/reject   # discard
 (Add `-H "Authorization: Bearer $AUTH_TOKEN"` when auth is on.)
 
 - One review at a time: while one is pending, the next dream is skipped, so
-  unreviewed changes never stack.
+  unreviewed changes never stack. Agents' proposals ([Propose token](#propose-token))
+  are listed here too, with `"kind": "proposal"`, and do not hold dreams back.
 - A dream that fails, is too broad, or changes nothing leaves no branch.
 - Accept merges under the write lock. Your own edits made while the review was
   pending are fine: `log.md` keeps both sides' entries and every `index.md` is
@@ -715,6 +740,7 @@ setting from `.env`; an empty value means "use the default".
 | `AUTH_TOKEN` / `AUTH_REQUIRED` | open / `false` | Bearer auth on `/mcp` and `/api`; refuse to start open |
 | `AUTH_TOKEN_READONLY` | unset | A second token that can only read (see [Read-only access](#read-only-access)); needs `AUTH_TOKEN` |
 | `AUTH_TOKEN_APPROVE` | unset | The only token that may accept or reject reviews; `AUTH_TOKEN` loses those routes (see [Approval token](#approval-token)); needs `AUTH_TOKEN` |
+| `AUTH_TOKEN_PROPOSE` | unset | A token whose `memory_add`/`memory_update`/`memory_maintain` wait as a review instead of landing; reads otherwise, never forgets (see [Propose token](#propose-token)); needs `AUTH_TOKEN` and `GIT_AUTOCOMMIT=true` |
 | `BIND_ADDRESS` | all interfaces | Host interface the compose file publishes the port on (`127.0.0.1`, a Tailscale IP) |
 | `CORS_ORIGINS` | same-origin | Comma list, or `*` |
 | `FILE_API` | off | `true` mounts the [exact file API](#exact-file-api) at `/api/file` (full token only for writes) |

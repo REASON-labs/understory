@@ -538,6 +538,29 @@ stop_server s12b
 - **G2b-d** in the web UI, logged in with `fulltok`, press Accept on a review: it asks for the approval token; paste `apptok` and it merges. PASS.
 - **G2b-e** start the server with `AUTH_TOKEN_APPROVE=x` and **no** `AUTH_TOKEN`: PASS if it refuses to start and says so.
 
+### G2c. Propose token (`AUTH_TOKEN_PROPOSE`)
+
+An agent's write waits as a review; only a person lets it in. Uses the model once.
+```bash
+cp -a $WORK/synthetic-template $WORK/s12c
+start_server s12c 3831 $WORK/s12c AUTH_TOKEN=fulltok AUTH_TOKEN_APPROVE=apptok AUTH_TOKEN_PROPOSE=proptok GIT_AUTOCOMMIT=true
+H='-H Accept:application/json,text/event-stream -H Content-Type:application/json'
+call() { curl -s $H -H "Authorization: Bearer $1" -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$2\",\"arguments\":$3}}" http://localhost:3831/mcp; }
+call proptok memory_add '{"content":"The staging database is backed up every Sunday at 02:00."}'
+grep -rl "Sunday" $WORK/s12c --include=*.md || echo "not live yet"
+ID=$(curl -s -H 'Authorization: Bearer proptok' http://localhost:3831/api/dream/reviews | node -pe 'JSON.parse(require("fs").readFileSync(0))[0]?.id')
+curl -s -o /dev/null -w "accept with propose token: %{http_code}\n" -X POST -H 'Authorization: Bearer proptok' http://localhost:3831/api/dream/reviews/$ID/accept
+call proptok memory_forget '{"path":"/index.md"}' ; echo
+curl -s -o /dev/null -w "accept with approval token: %{http_code}\n" -X POST -H 'Authorization: Bearer apptok' http://localhost:3831/api/dream/reviews/$ID/accept
+grep -rl "Sunday" $WORK/s12c --include=*.md
+stop_server s12c
+```
+- **G2c-a** `memory_add` answers `PROPOSED, NOT APPLIED. Review …` and the grep prints `not live yet`. PASS.
+- **G2c-b** the review list holds one entry with `"kind":"proposal"`; the web UI's Reviews panel shows it marked "Agent proposal". PASS.
+- **G2c-c** accept with the propose token answers **403**; `memory_forget` with it answers a 403 error that says propose-only. PASS.
+- **G2c-d** accept with the approval token answers **200** and the last grep finds the fact. PASS.
+- **G2c-e** restart with `GIT_AUTOCOMMIT=false`: the startup log warns, and `memory_add` with `proptok` answers `Cannot propose: … GIT_AUTOCOMMIT=true`. PASS.
+
 ### G3. Exact file API (`FILE_API=true`)
 
 Plain writes at exact paths, no model involved.

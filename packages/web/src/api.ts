@@ -84,10 +84,15 @@ export interface AppConfig {
   fallbackConfigured: boolean;
 }
 
-/** A dream waiting on a dream/* branch for accept or reject (DREAM_MODE=review). */
+/**
+ * A change waiting on a dream/* branch for accept or reject: a dream run
+ * (DREAM_MODE=review) or an agent's proposal (AUTH_TOKEN_PROPOSE).
+ */
 export interface DreamReview {
   id: string;
   branch: string;
+  /** Missing from servers older than proposals; treat as "dream". */
+  kind?: "dream" | "proposal";
   createdAt: string;
   title: string;
   summary: string;

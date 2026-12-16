@@ -10,10 +10,11 @@ import {
   formatForget,
   runForget,
   formatExplanation,
+  proposeMutation,
   type MutationOutcome,
   type QueryScope,
 } from "@understory/core";
-import { isReadTool } from "../access.js";
+import { mayCallTool, PROPOSE_TOOLS } from "../access.js";
 import { buildSeedMemory, seedInstructions } from "./seed.js";
 
 /**
@@ -31,12 +32,23 @@ import { buildSeedMemory, seedInstructions } from "./seed.js";
 // tool; they are not a security boundary. That is the read-only token.
 const READ_ONLY = { readOnlyHint: true, idempotentHint: true, openWorldHint: false } as const;
 const ADDITIVE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
+// Appended to the write tools' descriptions for a propose-only caller.
+const PROPOSE_NOTE =
+  "\n\nPROPOSE-ONLY ACCESS: this change is not applied. It is made in a copy of the memory and waits " +
+  "as a review until a human accepts it, so it will not show up in queries until then.";
 const DESTRUCTIVE = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } as const;
 
 export async function buildMcpServer(
   kb: KnowledgeBase,
   abortSignal?: AbortSignal,
-  options: { readOnly?: boolean } = {}
+  options: {
+    readOnly?: boolean;
+    /**
+     * Propose-only caller: the read tools plus memory_add, memory_update and
+     * memory_maintain, whose changes wait as a review instead of landing.
+     */
+    propose?: boolean;
+  } = {}
 ): Promise<McpServer> {
   // Seed generation must never prevent the server from starting — a missing
   // or empty bundle root degrades to a minimal seed, not a crash.
@@ -55,12 +67,16 @@ export async function buildMcpServer(
     { instructions: seedInstructions(seed) }
   );
 
-  // Read-only access: register every tool, then disable the write ones, so
-  // tools/list shows only what the caller may use and a call is refused.
+  // Restricted access: register every tool, then disable the ones the caller
+  // may not use, so tools/list shows only what it may use and a call is refused.
+  const access = options.propose ? "propose" : options.readOnly ? "read" : "full";
   const registerAll = server.registerTool.bind(server);
   server.registerTool = ((name: string, config: never, cb: never) => {
-    const tool = registerAll(name, config, cb);
-    if (options.readOnly && !isReadTool(name)) tool.disable();
+    const c = config as { description?: string };
+    const proposing = access === "propose" && PROPOSE_TOOLS.has(name);
+    const shown = proposing ? ({ ...c, description: `${c.description ?? ""}${PROPOSE_NOTE}` } as never) : config;
+    const tool = registerAll(name, shown, cb);
+    if (!mayCallTool(access, name)) tool.disable();
     return tool;
   }) as typeof server.registerTool;
 
@@ -183,6 +199,45 @@ export async function buildMcpServer(
     };
   };
 
+  /** Propose-only: run the write in a copy of the bundle and report the review it waits in. */
+  const proposalResponse = async (instruction: string) => {
+    try {
+      const { outcome, review } = await proposeMutation(kb, instruction, { abortSignal });
+      if (!outcome.ok) return mutationOutcomeResponse(outcome);
+      const files = outcome.result.filesChanged.map((f) => `- ${f}`).join("\n") || "- none";
+      if (!review) {
+        return {
+          content: [
+            { type: "text" as const, text: `${outcome.result.summary}\n\nNothing changed, so there is nothing to review.` },
+          ],
+        };
+      }
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text:
+              `PROPOSED, NOT APPLIED. Review ${review.id} waits for a human to accept or reject it; ` +
+              `until then the memory is unchanged.\n\n${outcome.result.summary}\n\nFiles in the proposal:\n${files}`,
+          },
+        ],
+      };
+    } catch (err) {
+      return {
+        content: [{ type: "text" as const, text: `Cannot propose: ${(err as Error).message}` }],
+        isError: true,
+      };
+    }
+  };
+
+  /** Run a write instruction: for real, or as a proposal for a propose-only caller. */
+  const mutate = async (instruction: string) => {
+    if (options.propose) return proposalResponse(instruction);
+    const outcome = await runMutation(kb, instruction, { abortSignal });
+    await refreshSeed();
+    return mutationOutcomeResponse(outcome);
+  };
+
   server.registerTool(
     "memory_add",
     {
@@ -214,9 +269,7 @@ export async function buildMcpServer(
         `must use the write tools.\n\n` +
         `KNOWLEDGE TO RECORD:\n${content}` +
         (suggested_path ? `\n\nIf it fits, place new content at ${suggested_path}.` : "");
-      const outcome = await runMutation(kb, instruction, { abortSignal });
-      await refreshSeed();
-      return mutationOutcomeResponse(outcome);
+      return mutate(instruction);
     }
   );
 
@@ -234,9 +287,7 @@ export async function buildMcpServer(
     async ({ instruction }) => {
       const refused = await forgottenInputResponse(instruction);
       if (refused) return refused;
-      const outcome = await runMutation(kb, instruction, { abortSignal });
-      await refreshSeed();
-      return mutationOutcomeResponse(outcome);
+      return mutate(instruction);
     }
   );
 
@@ -466,6 +517,8 @@ export async function buildMcpServer(
         `or remove the link if the target is gone.\n${brokenList}\n\n` +
         `Follow the enrich / link-both-ways rules. Read concepts before editing.`;
 
+      // A proposal leaves the live graph as it was, so there is no after.
+      if (options.propose) return proposalResponse(instruction);
       const outcome = await runMutation(kb, instruction, { abortSignal });
       await refreshSeed();
       if (!outcome.ok) return mutationOutcomeResponse(outcome);

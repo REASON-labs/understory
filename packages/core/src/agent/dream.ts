@@ -225,7 +225,8 @@ export async function runDream(
     };
   }
   // One review at a time: stacking unreviewed dreams compounds them.
-  const pending = await new DreamReviews(kb).list();
+  // Agents' proposals are separate changes and do not hold the dream back.
+  const pending = (await new DreamReviews(kb).list()).filter((r) => r.kind === "dream");
   if (pending.length > 0) {
     return {
       ran: false,
