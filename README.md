@@ -10,7 +10,7 @@ Fork: [REASON-labs/understory](https://github.com/REASON-labs/understory) (prima
 
 **Three ways in, one agent:**
 
-- **MCP server** — `memory_query` / `memory_add` / `memory_update` / `memory_status` / `memory_maintain` / `memory_explain` / `memory_forget` tools over stdio or streamable HTTP. Each call drives an internal LLM agent with the OKF spec in its system prompt.
+- **MCP server** — `memory_query` / `memory_add` / `memory_update` / `memory_status` / `memory_maintain` / `memory_explain` / `memory_forget` tools over stdio or streamable HTTP. Each of the query and write calls drives an internal LLM agent with the OKF spec in its system prompt. `memory_search` / `memory_read` / `memory_list` answer instantly with no model call.
 - **Web UI** — browse the bundle (tree, concept viewer, update log, conformance badge), see the memory as an Obsidian-style **force-directed graph** (drag/pan/zoom, colored by type, sized by connections, orphans ringed red, click to open), and chat with the same agent to test it. Tool calls render inline so you can watch it work.
 - **Query-path replay** — every agent run (query/mutation/chat) records its traversal (searches → reads → writes) as a compact notation, persisted under `<bundle>/.traces/`. The graph view lists recent runs; selecting one replays the path as numbered directed hops over the graph — visited concepts ringed, search hits dotted, everything else faded.
 - **CLI** — `pnpm agent:query "..."` / `pnpm agent:mutate "..."` smoke entries.
@@ -101,7 +101,7 @@ Then:
   ```bash
   claude mcp add --transport http ustory http://localhost:3800/mcp
   ```
-- Your agent now has `memory_query` / `memory_add` / `memory_update` / `memory_status` / `memory_maintain` / `memory_explain` / `memory_forget`, and gets a seed overview of the memory at every session start.
+- Your agent now has `memory_query` / `memory_add` / `memory_update` / `memory_status` / `memory_maintain` / `memory_explain` / `memory_forget`, plus the model-free `memory_search` / `memory_read` / `memory_list`, and gets a seed overview of the memory at every session start.
 
 Teach it something (`memory_add`: "We deploy on Fridays, never Mondays"), then open the graph and watch the concept wire itself in. Deploying with Portainer? See [Pre-built image](#pre-built-image).
 
@@ -201,12 +201,12 @@ AUTH_TOKEN_READONLY=$(openssl rand -hex 24)   # look, but never change
 
 | | `AUTH_TOKEN` | `AUTH_TOKEN_READONLY` | no / wrong token |
 |---|---|---|---|
-| `memory_query`, `memory_status`, `memory_explain` | yes | yes | 401 |
+| `memory_query`, `memory_status`, `memory_explain`, `memory_search`, `memory_read`, `memory_list` | yes | yes | 401 |
 | `memory_add`, `memory_update`, `memory_forget`, `memory_maintain` | yes | **403** | 401 |
 | `/api` GET (browse, search, graph, dream status and diffs) | yes | yes | 401 |
 | `/api` POST (web chat, accept or reject a dream) | yes | **403** | 401 |
 
-A read-only client's tool list shows only the three read tools. The check is made on the request itself (including each call inside a batch), so a client cannot get a write through by naming it anyway. It needs `AUTH_TOKEN` as well (otherwise the server is open and every caller already has full access), and the two must differ; the server refuses to start otherwise. Not available in profile mode, where each profile's key is full access to that profile.
+A read-only client's tool list shows only the read tools. The check is made on the request itself (including each call inside a batch), so a client cannot get a write through by naming it anyway. It needs `AUTH_TOKEN` as well (otherwise the server is open and every caller already has full access), and the two must differ; the server refuses to start otherwise. Not available in profile mode, where each profile's key is full access to that profile.
 
 ```bash
 claude mcp add --transport http ustory-readonly http://host:3800/mcp \
@@ -356,6 +356,7 @@ Memory is a graph, not a pile of notes, and graphs rot: concepts go **orphaned**
 
 - **Write-time linking** — new knowledge either enriches the concept it belongs to (an attribute of an existing entity is patched in, not filed separately) or, when it's a distinct entity, is created *and* back-linked from related concepts. Contradictions are superseded in place, never left standing alongside the old value.
 - **`memory_maintain`** — a deterministic lint (orphans + broken links, surfaced in `memory_status` under `graph`) drives an internal agent to wire orphans into related concepts and fix dangling links. Run it periodically to counter drift; it's a no-op when the graph is already healthy.
+- **`memory_search`, `memory_read`, `memory_list`** — deterministic (no LLM), instant: keyword search (with the same `type`, `tags` and `directory` filters as `memory_query`), one concept in full exactly as stored, and the directory layout. For agents that only need to find or quote something, they skip the model call that `memory_query` makes. Search is literal, not semantic. `memory_read` reads concept files only (`.md`, never a dotfile or dot-folder).
 - **`memory_explain`** — deterministic (no LLM): for one concept, its recorded `sources` (with the agent run that wrote it), its change history (git when `GIT_AUTOCOMMIT` is on, otherwise `log.md`), and what links to and from it. Missing evidence is reported as a caveat rather than guessed.
 
 ### Scoped queries

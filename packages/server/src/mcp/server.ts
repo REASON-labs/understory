@@ -5,6 +5,7 @@ import {
   runMutation,
   runQueryCached,
   explainConcept,
+  formatTree,
   forgottenInText,
   formatForget,
   runForget,
@@ -296,6 +297,103 @@ export async function buildMcpServer(
       } catch (err) {
         return {
           content: [{ type: "text", text: `Cannot explain ${path}: ${(err as Error).message}` }],
+          isError: true,
+        };
+      }
+    }
+  );
+
+  /**
+   * Model-free reads (search, read, list). memory_query routes every question
+   * through the internal agent, which costs a model call and, on a local
+   * model, seconds to minutes. An agent that only needs to find or quote a
+   * concept can use these instead: plain keyword search and file reads, the
+   * same ones the internal agent uses, answered at once.
+   */
+  server.registerTool(
+    "memory_search",
+    {
+      title: "Search concepts (no model)",
+      annotations: READ_ONLY,
+      description:
+        "Deterministic (no LLM), instant: keyword search over the knowledge base. Returns ranked concepts with path, type, title, description and a snippet. Matching is literal, not semantic, so try synonyms before concluding something is absent; use memory_query for a reasoned answer. Read a hit in full with memory_read.",
+      inputSchema: {
+        query: z.string().describe("Keywords. May be empty when filtering by type, tags or directory only."),
+        type: z.string().optional().describe("Exact concept type filter"),
+        tags: z.array(z.string()).optional().describe("Require ALL of these tags"),
+        directory: z.string().optional().describe('Restrict to one directory subtree, e.g. "/services"'),
+        limit: z.number().int().min(1).max(50).optional().describe("Most hits to return (default 10, max 50)"),
+      },
+    },
+    async ({ query, type, tags, directory, limit }) => {
+      const scope = buildScope({ type, tags, directory });
+      const hits = await kb.search(query, { ...(scope ?? {}), limit: limit ?? 10 });
+      if (hits.length === 0) {
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                `No keyword matches for "${query}"${scope ? ` (scoped: ${describeScope(scope)})` : ""}. ` +
+                `The search is literal: try other words, list the layout with memory_list, or ask memory_query.`,
+            },
+          ],
+        };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(hits, null, 2) }] };
+    }
+  );
+
+  server.registerTool(
+    "memory_read",
+    {
+      title: "Read a concept (no model)",
+      annotations: READ_ONLY,
+      description:
+        "Deterministic (no LLM), instant: one concept in full, frontmatter and markdown body, exactly as stored. Use memory_explain to see where its facts came from.",
+      inputSchema: {
+        path: z.string().describe('Bundle path of the concept, e.g. "/services/billing.md"'),
+      },
+    },
+    async ({ path }) => {
+      // Concepts only: never a dotfile or a dot-folder (.git config can hold
+      // remote credentials; .traces and .forgotten.json are internal state).
+      if (!path.endsWith(".md") || path.split(/[\\/]/).some((seg) => seg.startsWith("."))) {
+        return {
+          content: [{ type: "text", text: `Cannot read ${path}: only concept files (.md, outside dot-folders) can be read.` }],
+          isError: true,
+        };
+      }
+      try {
+        const c = await kb.readConcept(path);
+        return {
+          content: [
+            { type: "text", text: JSON.stringify({ path: c.path, frontmatter: c.frontmatter, body: c.body }, null, 2) },
+          ],
+        };
+      } catch (err) {
+        return { content: [{ type: "text", text: `Cannot read ${path}: ${(err as Error).message}` }], isError: true };
+      }
+    }
+  );
+
+  server.registerTool(
+    "memory_list",
+    {
+      title: "List the layout (no model)",
+      annotations: READ_ONLY,
+      description:
+        "Deterministic (no LLM), instant: the directory tree with each concept's file name and type. Pass a directory to list one subtree; use memory_search or memory_read for titles and content.",
+      inputSchema: {
+        directory: z.string().optional().describe('Directory to list, e.g. "/services". Default: the whole bundle.'),
+      },
+    },
+    async ({ directory }) => {
+      try {
+        return { content: [{ type: "text", text: formatTree(await kb.listTree(directory?.trim() || "/")) }] };
+      } catch (err) {
+        return {
+          content: [{ type: "text", text: `Cannot list ${directory}: ${(err as Error).message}` }],
           isError: true,
         };
       }

@@ -491,7 +491,7 @@ curl -s -o /dev/null -w "tree with read-only token: %{http_code}\n" -H 'Authoriz
 ls $WORK/s12/people/dana.md
 stop_server s12
 ```
-- **G2a** `mc list` shows exactly three tools: `memory_query`, `memory_status`, `memory_explain`. PASS.
+- **G2a** `mc list` shows exactly the six read tools: `memory_query`, `memory_status`, `memory_explain`, `memory_search`, `memory_read`, `memory_list`. PASS.
 - **G2b** `memory_status` works with the read-only token (exit 0). PASS.
 - **G2c** each of the four write calls prints a "read-only and cannot call ..." message and the raw HTTP request answers **403**. PASS.
 - **G2d** chat with the read-only token answers **403**, the tree answers **200**. PASS.
@@ -499,6 +499,25 @@ stop_server s12
 - **G2f** with the **full** token (`KEY=fulltok mc list`) all seven tools are listed. PASS.
 - **G2g** start the server with `AUTH_TOKEN_READONLY=x` and **no** `AUTH_TOKEN`: PASS if it refuses to start and says so.
 - **G2h** start it with no tokens on the default interface: PASS if the log shows `WARNING: auth is OFF`.
+
+### G2a. Model-free reads
+
+`memory_search`, `memory_read` and `memory_list` answer with no model call.
+```bash
+cp -a $WORK/synthetic-template $WORK/s12a
+start_server s12a 3830 $WORK/s12a LLM_API_BASE_URL=http://127.0.0.1:9/v1
+PORT_T=3830
+time mc memory_search '{"query":"dana"}' | head -5
+mc memory_read '{"path":"/people/dana.md"}' | head -5
+mc memory_read '{"path":"/.git/config"}' | head -2
+mc memory_list '{}' | head -10
+stop_server s12a
+```
+The model URL points at a closed port, so anything that needed the model would fail.
+- **G2a-1** `memory_search` lists `/people/dana.md` in well under a second. PASS.
+- **G2a-2** `memory_read` prints Dana's frontmatter and body. PASS.
+- **G2a-3** `memory_read` of `/.git/config` is refused. PASS.
+- **G2a-4** `memory_list` prints the tree. PASS.
 
 ### G2b. Approval token (`AUTH_TOKEN_APPROVE`)
 

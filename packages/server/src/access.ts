@@ -16,7 +16,15 @@ import { tokenMatches } from "./auth.js";
 export type Access = "full" | "read" | "approve";
 
 /** The MCP tools that never change the bundle. Everything else needs `full`. */
-export const READ_TOOLS: ReadonlySet<string> = new Set(["memory_query", "memory_status", "memory_explain"]);
+export const READ_TOOLS: ReadonlySet<string> = new Set([
+  "memory_query",
+  "memory_status",
+  "memory_explain",
+  // Model-free reads: search, read one concept, list the layout.
+  "memory_search",
+  "memory_read",
+  "memory_list",
+]);
 
 export const isReadTool = (name: string): boolean => READ_TOOLS.has(name);
 

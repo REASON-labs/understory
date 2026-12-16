@@ -13,7 +13,7 @@ import { accessFor, calledTools, resolveAuthConfig } from "../src/access.js";
 
 const FULL = "full-token-123";
 const RO = "readonly-token-456";
-const READ_TOOLS = ["memory_explain", "memory_query", "memory_status"];
+const READ_TOOLS = ["memory_explain", "memory_list", "memory_query", "memory_read", "memory_search", "memory_status"];
 const WRITE_TOOLS = ["memory_add", "memory_forget", "memory_maintain", "memory_update"];
 
 let root: string;
@@ -120,13 +120,13 @@ describe("/mcp with a full token and a read-only token", () => {
     expect(raw.status).toBe(401);
   });
 
-  it("gives the full token all seven tools", async () => {
+  it("gives the full token every tool", async () => {
     const c = await client(FULL);
     expect((await c.listTools()).tools.map((t) => t.name).sort()).toEqual([...READ_TOOLS, ...WRITE_TOOLS].sort());
     await c.close();
   });
 
-  it("shows the read-only token only the three read tools", async () => {
+  it("shows the read-only token only the read tools", async () => {
     const c = await client(RO);
     expect((await c.listTools()).tools.map((t) => t.name).sort()).toEqual(READ_TOOLS);
     await c.close();
@@ -215,7 +215,7 @@ describe("an open server (no tokens) is unchanged", () => {
   it("serves full access to anyone", async () => {
     await start(undefined);
     const c = await client();
-    expect((await c.listTools()).tools).toHaveLength(7);
+    expect((await c.listTools()).tools).toHaveLength(READ_TOOLS.length + WRITE_TOOLS.length);
     await c.close();
   });
 });
