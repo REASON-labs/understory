@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type AcceptResult, type DreamReview, type DreamStatus } from "../api";
+import { DreamHistory } from "./DreamHistory";
 
 /**
  * Pending reviews: dreams (DREAM_MODE=review, issue #37) and agents'
@@ -39,6 +40,7 @@ export function ReviewsView({
           ))}
         </div>
       )}
+      <DreamHistory status={status} onChanged={onChanged} onMemoryChanged={onMemoryChanged} />
     </div>
   );
 }
@@ -96,7 +98,7 @@ function ReviewCard({
 
   const accept = async () => {
     const n = review.filesChanged.length;
-    if (!window.confirm(`Merge this dream into your live memory? It changes ${n} concept(s).`)) return;
+    if (!window.confirm(`Merge this ${review.kind === "proposal" ? "proposal" : "dream"} into your live memory? It changes ${n} concept(s).`)) return;
     setBusy(true);
     try {
       const result = await api.acceptReview(review.id);

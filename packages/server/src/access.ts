@@ -121,6 +121,8 @@ export function accessFor(provided: string, config: AuthConfig): Access | null {
  */
 export const APPROVAL_ROUTES: ReadonlyArray<{ method: string; path: RegExp }> = [
   { method: "POST", path: /^\/dream\/reviews\/[^/]+\/(accept|reject)\/?$/ },
+  // Undo a dream commit in the live memory (an accepted review or an apply-mode run).
+  { method: "POST", path: /^\/dream\/undo\/[^/]+\/?$/ },
 ];
 
 export const isApprovalRoute = (method: string, path: string): boolean =>
@@ -181,12 +183,12 @@ export function apiAccessGuard(req: Request, res: Response, next: NextFunction):
     if (reading || approval) return next();
     return void res
       .status(403)
-      .json({ error: "forbidden: the approval token can only read and approve or reject reviews", access: "approve" });
+      .json({ error: "forbidden: the approval token can only read, approve or reject reviews, and undo dreams", access: "approve" });
   }
   if (approval && res.locals.approvalSeparate === true) {
     // `approval: true` tells the web UI to ask for the approval token and retry.
     return void res.status(403).json({
-      error: "forbidden: approving or rejecting needs the approval token (AUTH_TOKEN_APPROVE), not the full token",
+      error: "forbidden: approving, rejecting or undoing needs the approval token (AUTH_TOKEN_APPROVE), not the full token",
       access: "full",
       approval: true,
     });

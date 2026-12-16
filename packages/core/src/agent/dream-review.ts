@@ -77,6 +77,20 @@ export type AcceptResult =
   | { ok: false; reason: "forgotten"; files: string[]; message: string }
   | { ok: false; reason: "error"; message: string };
 
+export type UndoResult =
+  | { ok: true; commit: string; undone: string; filesChanged: string[] }
+  /** No such commit, or not a dream commit (only dream: commits can be undone here). */
+  | { ok: false; reason: "not_found" }
+  | { ok: false; reason: "already_undone"; by: string }
+  /** A concept the dream changed was changed again since; nothing was undone. */
+  | { ok: false; reason: "conflict"; conflicts: string[] }
+  /** Undoing would bring back something that was forgotten since; nothing was undone. */
+  | { ok: false; reason: "forgotten"; files: string[]; message: string }
+  | { ok: false; reason: "error"; message: string };
+
+/** Subject of the commit an undo makes; `dream:` so it is listed (and undoable) like the rest. */
+export const UNDO_TITLE_PREFIX = `${DREAM_COMMIT_PREFIX} undo `;
+
 const ID_PATTERN = /^\d{8}-\d{6}(-\d+)?$/;
 
 /** index.md anywhere and the root log.md are generated: rebuilt on accept, never merged. */
@@ -240,6 +254,102 @@ export class DreamReviews {
   }
 
   /**
+   * Undo one dream commit in the live bundle: an accepted review (a merge,
+   * undone relative to the live side) or a commit an apply-mode dream made.
+   * Under the write lock, as a new `dream: undo <commit>` commit, so history
+   * is kept and the undo can itself be undone. Refused, with nothing changed,
+   * when a concept the dream touched was changed again since, or when undoing
+   * would bring back forgotten material. Generated files are not reverted
+   * line by line: log.md keeps the live history plus an entry for the undo,
+   * and every index.md is regenerated.
+   */
+  async undo(commit: string): Promise<UndoResult> {
+    if (!/^[0-9a-f]{7,40}$/i.test(commit)) return { ok: false, reason: "not_found" };
+    return this.kb.withWriteLock(async () => {
+      const full = (await this.git.raw(["rev-parse", "--verify", "--quiet", `${commit}^{commit}`]).catch(() => "")).trim();
+      if (!full) return { ok: false, reason: "not_found" } as const;
+      // Only commits in the live history, and only the dreamer's.
+      // (By output: simple-git does not reject when `merge-base --is-ancestor` exits 1.)
+      const onLive = (await this.git.raw(["merge-base", full, "HEAD"]).catch(() => "")).trim() === full;
+      const [subject, parents] = (await this.git.raw(["log", "-1", "--format=%s%x00%P", full])).split("\0");
+      if (!onLive || !subject.startsWith(DREAM_COMMIT_PREFIX)) return { ok: false, reason: "not_found" } as const;
+      const undoneBy = (
+        await this.git.raw(["log", "--fixed-strings", `--grep=${UNDO_TITLE_PREFIX}${full}`, "--format=%H", "-n1"])
+      ).trim();
+      if (undoneBy) return { ok: false, reason: "already_undone", by: undoneBy } as const;
+
+      await this.refreshIndex();
+      if (await this.mergeInProgress()) await this.abortMerge();
+      // A revert left in progress (crash) must not be concluded below.
+      if (await this.revertInProgress()) await this.abortRevert();
+      // Anything uncommitted is committed first, as accept does: the revert
+      // must not mix it in, and the last-resort reset below must not lose it.
+      await this.git.add(["-A"]);
+      if ((await this.git.raw(["status", "--porcelain"])).trim()) {
+        await this.git.commit("update: uncommitted changes before undoing a dream");
+      }
+      const liveLog = await this.show("HEAD", "log.md");
+      const isMerge = parents.trim().split(/\s+/).filter(Boolean).length > 1;
+
+      let revertError = "";
+      try {
+        await this.git.raw(["revert", "--no-commit", ...(isMerge ? ["-m", "1"] : []), full]);
+      } catch (err) {
+        revertError = (err as Error).message; // conflicts are inspected below
+      }
+      const unmerged = (await this.git.raw(["diff", "--name-only", "--diff-filter=U"])).split("\n").filter(Boolean);
+      const conflicts = unmerged.filter((f) => !isGenerated(f)).map((f) => "/" + f);
+      if (conflicts.length > 0) {
+        await this.abortRevert();
+        return { ok: false, reason: "conflict", conflicts } as const;
+      }
+      if (revertError && !(await this.revertInProgress()) && unmerged.length === 0) {
+        await this.abortRevert();
+        return { ok: false, reason: "error", message: `git could not undo ${full}: ${revertError.trim()}` } as const;
+      }
+
+      try {
+        const staged = (await this.git.raw(["diff", "--cached", "--name-only", "HEAD"])).split("\n").filter(Boolean);
+        const generated = [...new Set([...staged, ...unmerged])].filter(isGenerated);
+        // Generated files go back to the live version; rebuilt below.
+        for (const f of generated) {
+          const live = await this.show("HEAD", f);
+          if (live) {
+            await this.git.raw(["checkout", "HEAD", "--", f]);
+          } else {
+            await this.git.raw(["rm", "-q", "--cached", "--ignore-unmatch", "--", f]);
+            await fs.rm(path.join(this.kb.bundle.root, f), { force: true });
+          }
+        }
+        const filesChanged = staged.filter(isConceptChange).map((f) => "/" + f).sort();
+        const resurrected = await this.resurrected(filesChanged);
+        if (resurrected.length > 0) {
+          await this.abortRevert();
+          return {
+            ok: false,
+            reason: "forgotten",
+            files: resurrected,
+            message: "Not undone: undoing this dream would bring back concepts that cite or mention something forgotten since.",
+          } as const;
+        }
+        const short = full.slice(0, 8);
+        await this.rebuildGenerated(liveLog, [
+          { action: "Update", summary: `Undid dream commit ${short} (${filesChanged.length} concept(s)): ${subject.slice(0, 80)}` },
+        ]);
+        await this.git.add(["-A"]);
+        const result = await this.git.commit(
+          `${UNDO_TITLE_PREFIX}${full} (${filesChanged.length} concept(s))`
+        );
+        const made = result.commit || (await this.git.revparse(["HEAD"])).trim();
+        return { ok: true, commit: made, undone: full, filesChanged } as const;
+      } catch (err) {
+        await this.abortRevert();
+        return { ok: false, reason: "error", message: (err as Error).message } as const;
+      }
+    });
+  }
+
+  /**
    * Ids of pending reviews that would bring back forgotten material: they
    * change one of `paths`, or change a concept that cites one of `refs`.
    * memory_forget rejects these, because accepting one later would undo it.
@@ -340,6 +450,24 @@ export class DreamReviews {
 
   private mergeInProgress(): Promise<boolean> {
     return refExists(this.git, "MERGE_HEAD");
+  }
+
+  private revertInProgress(): Promise<boolean> {
+    return refExists(this.git, "REVERT_HEAD");
+  }
+
+  /**
+   * Drop a revert in progress, or a staged one (--no-commit leaves no
+   * REVERT_HEAD when it applied cleanly). Everything live was committed
+   * before the revert started, so going back to HEAD loses nothing.
+   */
+  private async abortRevert(): Promise<void> {
+    await this.refreshIndex();
+    if (await this.revertInProgress()) await this.git.raw(["revert", "--abort"]).catch(() => {});
+    const dirty = (await this.git.raw(["status", "--porcelain", "--untracked-files=no"]).catch(() => "")).trim();
+    if (dirty || (await this.revertInProgress())) {
+      await this.git.raw(["reset", "-q", "--hard", "HEAD"]).catch(() => {});
+    }
   }
 
   private async refreshIndex(): Promise<void> {

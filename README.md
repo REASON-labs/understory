@@ -559,11 +559,35 @@ curl -X POST localhost:3800/api/dream/reviews/<id>/reject   # discard
 - Pending reviews also show under `reviews` in `/api/dream/status`, and the
   dream log line says `dream ready for review: dream/<id>`.
 
+#### Dream history, Undo and Dream now
+
+Below the reviews, the web UI's **Reviews** page lists the dream changes in
+your live memory (accepted reviews, and commits an apply-mode dream made), each
+with **Undo**, plus the last few runs and a **Dream now** button. Over the API:
+
+```bash
+curl -X POST localhost:3800/api/dream/undo/<commit>   # undo one dream commit from /api/dream/status "commits"
+curl -X POST localhost:3800/api/dream/run             # Dream now: 202, runs in the background; 409 if one is running
+```
+
+- Undo makes a new `dream: undo <commit>` commit under the write lock, so
+  nothing is rewritten and the undo can itself be undone. `log.md` keeps its
+  history plus an entry for the undo, and every `index.md` is regenerated.
+- If a concept the dream changed was changed again since, undo answers `409`
+  with the paths and changes nothing. It also refuses (`409`) to bring back
+  anything that was forgotten since, and to undo the same commit twice.
+- Undo is an approval route: with `AUTH_TOKEN_APPROVE` set, only that token may
+  undo. Dream now needs `AUTH_TOKEN`; it follows `DREAM_MODE` and the other
+  dream settings, works even when `DREAM_INTERVAL` is unset, and never runs
+  alongside a scheduled dream.
+- `DREAM_FIRST_RUN` (e.g. `10m`, at least a minute) runs the first scheduled
+  dream that long after start instead of one full interval later.
+
 #### Turning it on under Docker
 
 Set `DREAM_INTERVAL` (e.g. `6h`) in `.env` and recreate the container
 (`docker compose up -d`). Both compose files forward it, along with
-`DREAM_SIGNALS`, `DREAM_INSIGHTS`, `DREAM_MAX_CHANGES` and `DREAM_MODE`; it is off unless set, since dreaming
+`DREAM_SIGNALS`, `DREAM_INSIGHTS`, `DREAM_MAX_CHANGES`, `DREAM_MODE` and `DREAM_FIRST_RUN`; it is off unless set, since dreaming
 spends tokens with nobody watching. The startup log confirms it:
 `dreaming: every 6h — signals: ...`.
 
@@ -755,3 +779,4 @@ setting from `.env`; an empty value means "use the default".
 | `DREAM_MAX_CHANGES` | `15` | Concepts one dream may change before it is rolled back |
 | `DREAM_VERIFY` | `true` | Deterministic checks before a dream commits; `false` turns them off ([Verification](#verification-derived-concepts-and-step-limits)) |
 | `DREAM_MODE` | `apply` | `review` leaves each dream on a `dream/*` branch to accept or reject ([Review mode](#review-mode)) |
+| `DREAM_FIRST_RUN` | one interval | How long after start the first scheduled dream runs, at least `1m` ([Dream history](#dream-history-undo-and-dream-now)) |

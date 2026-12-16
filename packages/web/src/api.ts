@@ -109,7 +109,32 @@ export interface DreamStatus {
   running: boolean;
   nextRunAt: string | null;
   reviews: DreamReview[];
+  /** Dream commits in the live memory, newest first (survive restarts). */
+  commits?: { commit: string; date: string; message: string }[];
+  /** This process's recent runs, newest first (reset on restart). */
+  history?: DreamRun[];
 }
+
+/** One dream run as the server recorded it. */
+export interface DreamRun {
+  startedAt: string;
+  durationMs: number;
+  ran: boolean;
+  outcome?: string;
+  reason?: string;
+  summary?: string;
+  filesChanged: string[];
+  error?: string;
+  reviewBranch?: string;
+}
+
+export type UndoResult =
+  | { ok: true; commit: string; undone: string; filesChanged: string[] }
+  | { ok: false; reason: "not_found" }
+  | { ok: false; reason: "already_undone"; by: string }
+  | { ok: false; reason: "conflict"; conflicts: string[] }
+  | { ok: false; reason: "forgotten"; files: string[]; message: string }
+  | { ok: false; reason: "error"; message: string };
 
 export type AcceptResult =
   | { ok: true; commit: string; filesChanged: string[]; revertCommand: string }
@@ -191,7 +216,7 @@ function approvalToken(): string {
 }
 
 /**
- * POST to an approval route (accept/reject). Uses the approval token when one
+ * POST to an approval route (accept, reject, undo). Uses the approval token when one
  * is held for this tab. If the server answers that approving needs the
  * approval token, ask for it once and retry.
  */
@@ -210,7 +235,9 @@ async function approvalPost<T>(url: string): Promise<T> {
   if (res.status === 403) {
     const body = (await res.clone().json().catch(() => ({}))) as { approval?: unknown };
     if (body.approval === true) {
-      const key = window.prompt("Approving needs the approval token (AUTH_TOKEN_APPROVE). Paste it to continue:")?.trim();
+      const key = window
+        .prompt("This needs the approval token (AUTH_TOKEN_APPROVE). Paste it to continue:")
+        ?.trim();
       if (key) {
         res = await send(key);
         if (res.status !== 401 && res.status !== 403) sessionStorage.setItem(APPROVAL_KEY, key);
@@ -250,4 +277,6 @@ export const api = {
   acceptReview: (id: string) => approvalPost<AcceptResult>(`/api/dream/reviews/${encodeURIComponent(id)}/accept`),
   rejectReview: (id: string) =>
     approvalPost<{ ok: true; rejected: string } | { error: string }>(`/api/dream/reviews/${encodeURIComponent(id)}/reject`),
+  undoDream: (commit: string) => approvalPost<UndoResult>(`/api/dream/undo/${encodeURIComponent(commit)}`),
+  dreamNow: () => post<{ started: true } | { error: string }>("/api/dream/run"),
 };

@@ -135,7 +135,8 @@ export interface DreamTarget {
 /**
  * Background dreamer: runs a consolidation pass every DREAM_INTERVAL
  * (e.g. "6h"). Opt-in — unset means no background token spend. The first
- * run happens one interval after boot, never at startup. With several
+ * run happens one interval after boot (or DREAM_FIRST_RUN, at least a
+ * minute), never at startup. With several
  * memories hosted, they are dreamed one after another, never in parallel:
  * a local model serves one run at a time.
  */
@@ -193,73 +194,24 @@ export function startDreamer(targets: () => Promise<DreamTarget[]>): void {
     nextRunAt: Date.now() + every,
   };
 
-  const timer = setInterval(async () => {
-    if (state.running) return; // never overlap dreams
-    state.running = true;
-    const startedAt = new Date();
-    const t0 = Date.now();
+  // The first dream runs DREAM_FIRST_RUN after boot (default: one interval),
+  // then every interval after the previous one started.
+  const first = resolveFirstRun(every);
+  state = { ...state, nextRunAt: Date.now() + first };
+  if (first !== every) console.log(`[understory] dreaming: first run ${process.env.DREAM_FIRST_RUN} after start`);
+
+  const tick = async () => {
+    state.nextRunAt = Date.now() + every;
+    schedule(every);
+    if (state.running) return; // never overlap dreams (a "Dream now" may be running)
     try {
-      // One memory after another: a local model serves one run at a time.
-      for (const { kb, label } of await targets()) {
-        const tag = label ? ` [${label}]` : "";
-        const memStart = new Date();
-        const memT0 = Date.now();
-        try {
-          const report = await runDream(kb);
-          record({
-            startedAt: memStart.toISOString(),
-            durationMs: Date.now() - memT0,
-            ran: report.ran,
-            outcome: report.outcome,
-            reason: report.reason,
-            summary: report.summary,
-            filesChanged: report.filesChanged ?? [],
-            signals: report.signals?.map((s) => ({ kind: s.kind, count: s.count })) ?? [],
-            suppressed: report.suppressed ?? [],
-            ...(label ? { label } : {}),
-            root: kb.bundle.root,
-            ...commitFields(report.commits),
-            ...(report.review ? { reviewBranch: report.review.branch } : {}),
-          });
-          if (!report.ran) {
-            console.log(`[understory] dream skipped${tag}: ${report.reason}`);
-          } else if (report.review) {
-            console.log(
-              `[understory] dream ready for review${tag}: ${report.review.branch}, ${report.filesChanged?.length ?? 0} concept(s) — see /api/dream/reviews`
-            );
-          } else if (report.outcome === "success") {
-            console.log(
-              `[understory] dream complete${tag}: ${report.filesChanged?.length ?? 0} file(s) changed — ${truncate(report.summary ?? "", 200)}`
-            );
-          } else {
-            // Anything other than success is worth stderr: this ran unattended.
-            console.error(
-              `[understory] dream ${report.outcome}${tag}: ${truncate(report.summary ?? "", 200)}`
-            );
-          }
-        } catch (err) {
-          const message = (err as Error).message;
-          record({
-            startedAt: memStart.toISOString(),
-            durationMs: Date.now() - memT0,
-            ran: false,
-            reason: "threw",
-            filesChanged: [],
-            signals: [],
-            suppressed: [],
-            error: message,
-            ...(label ? { label } : {}),
-            root: kb.bundle.root,
-          });
-          console.error(`[understory] dream failed${tag}: ${message}`);
-        }
-      }
+      await dreamPass(await targets());
     } catch (err) {
       // Reached only if listing the memories itself failed.
       const message = (err as Error).message;
       record({
-        startedAt: startedAt.toISOString(),
-        durationMs: Date.now() - t0,
+        startedAt: new Date().toISOString(),
+        durationMs: 0,
         ran: false,
         reason: "threw",
         filesChanged: [],
@@ -268,12 +220,107 @@ export function startDreamer(targets: () => Promise<DreamTarget[]>): void {
         error: message,
       });
       console.error(`[understory] dream failed: ${message}`);
-    } finally {
-      state.running = false;
-      state.nextRunAt = Date.now() + every;
     }
-  }, every);
-  timer.unref(); // never keep the process alive just to dream
+  };
+  const schedule = (ms: number) => {
+    const timer = setTimeout(() => void tick(), ms);
+    timer.unref(); // never keep the process alive just to dream
+  };
+  schedule(first);
+}
+
+/**
+ * DREAM_FIRST_RUN: how long after start the first dream runs. Unset means one
+ * interval, as before. A typo is reported and ignored, not a reason to stop
+ * dreaming.
+ */
+function resolveFirstRun(every: number): number {
+  const raw = process.env.DREAM_FIRST_RUN?.trim();
+  if (!raw) return every;
+  const ms = parseDuration(raw);
+  if (ms == null) {
+    console.error(`[understory] invalid DREAM_FIRST_RUN "${raw}" — first dream after one interval`);
+    return every;
+  }
+  return Math.max(ms, 60_000); // at least a minute, so a restart loop cannot dream in a loop
+}
+
+/** Dream each memory once, one after another, recording each run. */
+async function dreamPass(targets: DreamTarget[]): Promise<void> {
+  state.running = true;
+  try {
+    // One memory after another: a local model serves one run at a time.
+    for (const { kb, label } of targets) await dreamOne(kb, label);
+  } finally {
+    state.running = false;
+  }
+}
+
+/**
+ * "Dream now": run one memory's dream at once, in the background, sharing the
+ * schedule's guard so two dreams never overlap. Works whether or not
+ * DREAM_INTERVAL is set; it follows DREAM_MODE, DREAM_SIGNALS and the rest
+ * like a scheduled run, and lands in the same history.
+ */
+export function startDreamNow(target: DreamTarget): { started: true } | { started: false; reason: string } {
+  if (state.running) return { started: false, reason: "a dream is running now" };
+  void dreamPass([target]).catch((err: Error) => console.error(`[understory] dream now failed: ${err.message}`));
+  return { started: true };
+}
+
+async function dreamOne(kb: KnowledgeBase, label: string | null): Promise<void> {
+  const tag = label ? ` [${label}]` : "";
+  const memStart = new Date();
+  const memT0 = Date.now();
+  try {
+    const report = await runDream(kb);
+    record({
+      startedAt: memStart.toISOString(),
+      durationMs: Date.now() - memT0,
+      ran: report.ran,
+      outcome: report.outcome,
+      reason: report.reason,
+      summary: report.summary,
+      filesChanged: report.filesChanged ?? [],
+      signals: report.signals?.map((s) => ({ kind: s.kind, count: s.count })) ?? [],
+      suppressed: report.suppressed ?? [],
+      ...(label ? { label } : {}),
+      root: kb.bundle.root,
+      ...commitFields(report.commits),
+      ...(report.review ? { reviewBranch: report.review.branch } : {}),
+    });
+    if (!report.ran) {
+      console.log(`[understory] dream skipped${tag}: ${report.reason}`);
+    } else if (report.review) {
+      console.log(
+        `[understory] dream ready for review${tag}: ${report.review.branch}, ${report.filesChanged?.length ?? 0} concept(s) — see /api/dream/reviews`
+      );
+    } else if (report.outcome === "success") {
+      console.log(
+        `[understory] dream complete${tag}: ${report.filesChanged?.length ?? 0} file(s) changed — ${truncate(report.summary ?? "", 200)}`
+      );
+    } else {
+      // Anything other than success is worth stderr: this ran unattended.
+      console.error(
+        `[understory] dream ${report.outcome}${tag}: ${truncate(report.summary ?? "", 200)}`
+      );
+    }
+  } catch (err) {
+    const message = (err as Error).message;
+    record({
+      startedAt: memStart.toISOString(),
+      durationMs: Date.now() - memT0,
+      ran: false,
+      reason: "threw",
+      filesChanged: [],
+      signals: [],
+      suppressed: [],
+      error: message,
+      ...(label ? { label } : {}),
+      root: kb.bundle.root,
+    });
+    console.error(`[understory] dream failed${tag}: ${message}`);
+  }
 }
 
 function safeMode(): string {

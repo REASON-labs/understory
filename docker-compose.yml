@@ -58,4 +58,5 @@ services:
       DREAM_MAX_CHANGES: ${DREAM_MAX_CHANGES:-}
       DREAM_VERIFY: ${DREAM_VERIFY:-}
       DREAM_MODE: ${DREAM_MODE:-}
+      DREAM_FIRST_RUN: ${DREAM_FIRST_RUN:-}
     restart: unless-stopped

@@ -561,6 +561,29 @@ stop_server s12c
 - **G2c-d** accept with the approval token answers **200** and the last grep finds the fact. PASS.
 - **G2c-e** restart with `GIT_AUTOCOMMIT=false`: the startup log warns, and `memory_add` with `proptok` answers `Cannot propose: … GIT_AUTOCOMMIT=true`. PASS.
 
+### G2d. Dream history, Undo and Dream now
+
+Uses the model for one dream.
+```bash
+cp -a $WORK/synthetic-template $WORK/s12d
+start_server s12d 3832 $WORK/s12d GIT_AUTOCOMMIT=true DREAM_MODE=apply DREAM_SIGNALS=all
+curl -s -o /dev/null -w "dream now: %{http_code}\n" -X POST http://localhost:3832/api/dream/run
+curl -s -o /dev/null -w "second dream now: %{http_code}\n" -X POST http://localhost:3832/api/dream/run
+# wait until "running": false
+until curl -s http://localhost:3832/api/dream/status | grep -q '"running":false'; do sleep 5; done
+C=$(curl -s http://localhost:3832/api/dream/status | node -pe 'JSON.parse(require("fs").readFileSync(0)).commits[0]?.commit')
+git -C $WORK/s12d show --stat $C | head
+curl -s -X POST http://localhost:3832/api/dream/undo/$C; echo
+git -C $WORK/s12d log -1 --format=%s
+curl -s -o /dev/null -w "undo again: %{http_code}\n" -X POST http://localhost:3832/api/dream/undo/$C
+stop_server s12d
+```
+- **G2d-a** dream now answers **202**, the second **409** while the first runs, and the history then shows one run. PASS.
+- **G2d-b** undo answers `"ok":true`, the files the dream changed are back as they were, and the last commit is `dream: undo <commit> …`. PASS.
+- **G2d-c** undo again answers **409** (`already_undone`). PASS.
+- **G2d-d** web UI, Reviews page: Dream history lists the dream commit and the undo, each with Undo; with `AUTH_TOKEN_APPROVE` set, Undo asks for the approval token. PASS.
+- **G2d-e** restart with `DREAM_INTERVAL=1h DREAM_FIRST_RUN=2m`: the startup log says `first run 2m after start` and a dream runs about two minutes in. PASS.
+
 ### G3. Exact file API (`FILE_API=true`)
 
 Plain writes at exact paths, no model involved.
