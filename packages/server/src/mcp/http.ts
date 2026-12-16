@@ -19,7 +19,9 @@ export function mcpRouter(kb: KnowledgeBase): Router {
     req.once("aborted", abortRequest);
 
     // A read-only caller's server lists (and runs) only the read tools.
-    const server = await buildMcpServer(kb, requestAbort.signal, { readOnly: res.locals.access === "read" });
+    const server = await buildMcpServer(kb, requestAbort.signal, {
+      readOnly: res.locals.access === "read" || res.locals.access === "approve",
+    });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined, // stateless
       enableJsonResponse: true, // one JSON reply per request — no long-lived SSE

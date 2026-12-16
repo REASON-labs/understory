@@ -127,7 +127,12 @@ function ReviewCard({
     if (!window.confirm("Discard this dream? Its changes are deleted and never reach your memory.")) return;
     setBusy(true);
     try {
-      await api.rejectReview(review.id);
+      const result = await api.rejectReview(review.id);
+      if ("error" in result) {
+        setOutcome({ kind: "error", text: `Not rejected: ${result.error}` });
+        setBusy(false);
+        return;
+      }
       onChanged();
     } catch (e) {
       setOutcome({ kind: "error", text: String(e) });

@@ -215,6 +215,22 @@ claude mcp add --transport http ustory-readonly http://host:3800/mcp \
 
 Every tool also declares behaviour hints (`readOnlyHint`, `destructiveHint`) so clients can prompt accordingly. These describe the tool; the read-only token is what enforces it.
 
+#### Approval token
+
+An agent that can write should not also be able to approve. Set a third token and keep it with a person:
+
+```bash
+AUTH_TOKEN_APPROVE=$(openssl rand -hex 24)    # the only token that can accept or reject a review
+```
+
+| | `AUTH_TOKEN` | `AUTH_TOKEN_READONLY` | `AUTH_TOKEN_APPROVE` |
+|---|---|---|---|
+| Read tools over `/mcp`, `/api` GET | yes | yes | yes |
+| Write tools, web chat, file API | yes | **403** | **403** |
+| Accept or reject a dream review | **403** | **403** | yes |
+
+With it unset, `AUTH_TOKEN` approves as before. The web UI asks for the approval token the first time you accept or reject, and keeps it for that browser tab only. It needs `AUTH_TOKEN` as well and must differ from the other two tokens. Not available in profile mode.
+
 ### Exact file API
 
 `memory_add` and `memory_update` hand your text to the agent, which decides where it goes. A
@@ -697,6 +713,7 @@ setting from `.env`; an empty value means "use the default".
 | `PORT` / `HOST` | `3800` / all interfaces | Port and interface when running node directly. In Docker the container always listens on 3800 and `BIND_ADDRESS` plus the compose port mapping decide who can connect |
 | `AUTH_TOKEN` / `AUTH_REQUIRED` | open / `false` | Bearer auth on `/mcp` and `/api`; refuse to start open |
 | `AUTH_TOKEN_READONLY` | unset | A second token that can only read (see [Read-only access](#read-only-access)); needs `AUTH_TOKEN` |
+| `AUTH_TOKEN_APPROVE` | unset | The only token that may accept or reject reviews; `AUTH_TOKEN` loses those routes (see [Approval token](#approval-token)); needs `AUTH_TOKEN` |
 | `BIND_ADDRESS` | all interfaces | Host interface the compose file publishes the port on (`127.0.0.1`, a Tailscale IP) |
 | `CORS_ORIGINS` | same-origin | Comma list, or `*` |
 | `FILE_API` | off | `true` mounts the [exact file API](#exact-file-api) at `/api/file` (full token only for writes) |

@@ -6,8 +6,14 @@ import { tokenMatches } from "./auth.js";
  * read tools over /mcp and GET requests on /api. It is granted by a second
  * bearer token (AUTH_TOKEN_READONLY) so an agent can be given access to the
  * memory without being able to change or delete it.
+ *
+ * `approve` comes from a third token (AUTH_TOKEN_APPROVE). It can read like
+ * `read`, and it is the only token that may accept, reject or undo changes
+ * waiting for a human (dream reviews). Once it is set, the full token loses
+ * those routes, so an agent holding AUTH_TOKEN can propose changes but can
+ * never approve its own work.
  */
-export type Access = "full" | "read";
+export type Access = "full" | "read" | "approve";
 
 /** The MCP tools that never change the bundle. Everything else needs `full`. */
 export const READ_TOOLS: ReadonlySet<string> = new Set(["memory_query", "memory_status", "memory_explain"]);
@@ -19,6 +25,11 @@ export interface AuthConfig {
   full?: string;
   /** Read-only token; only valid together with `full`. */
   readOnly?: string;
+  /**
+   * Approval token; only valid together with `full`. When set, it is the only
+   * token that may use the approval routes (APPROVAL_ROUTES).
+   */
+  approve?: string;
 }
 
 /**
@@ -28,6 +39,7 @@ export interface AuthConfig {
 export function resolveAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig {
   const full = env.AUTH_TOKEN?.trim() || undefined;
   const readOnly = env.AUTH_TOKEN_READONLY?.trim() || undefined;
+  const approve = env.AUTH_TOKEN_APPROVE?.trim() || undefined;
   if (!full && env.AUTH_REQUIRED === "true") {
     throw new Error("AUTH_REQUIRED=true but AUTH_TOKEN is unset — refusing to start open.");
   }
@@ -41,7 +53,16 @@ export function resolveAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthCon
   if (readOnly && readOnly === full) {
     throw new Error("AUTH_TOKEN_READONLY must differ from AUTH_TOKEN.");
   }
-  return { full, readOnly };
+  if (approve && !full) {
+    // Open server: everyone could already approve, so the token would protect nothing.
+    throw new Error(
+      "AUTH_TOKEN_APPROVE is set but AUTH_TOKEN is not — the server would be open to everyone, approvals included. Set AUTH_TOKEN too."
+    );
+  }
+  if (approve && (approve === full || approve === readOnly)) {
+    throw new Error("AUTH_TOKEN_APPROVE must differ from AUTH_TOKEN and AUTH_TOKEN_READONLY.");
+  }
+  return { full, readOnly, approve };
 }
 
 /** Which access a presented token grants, or null when it grants none. */
@@ -49,8 +70,21 @@ export function accessFor(provided: string, config: AuthConfig): Access | null {
   if (!config.full) return "full"; // open server
   if (tokenMatches(provided, config.full)) return "full";
   if (config.readOnly && tokenMatches(provided, config.readOnly)) return "read";
+  if (config.approve && tokenMatches(provided, config.approve)) return "approve";
   return null;
 }
+
+/**
+ * Routes (method + path under /api) that act on a human's behalf: they let a
+ * change that was waiting for review into the live memory, or throw it away.
+ * Kept in one list so every guard and every new approval route agree.
+ */
+export const APPROVAL_ROUTES: ReadonlyArray<{ method: string; path: RegExp }> = [
+  { method: "POST", path: /^\/dream\/reviews\/[^/]+\/(accept|reject)\/?$/ },
+];
+
+export const isApprovalRoute = (method: string, path: string): boolean =>
+  APPROVAL_ROUTES.some((r) => r.method === method && r.path.test(path));
 
 /** Tool names a JSON-RPC body asks to call (a single request or a batch). */
 export function calledTools(body: unknown): string[] {
@@ -71,7 +105,8 @@ export function calledTools(body: unknown): string[] {
  * was filtered, and answers 403 rather than a protocol-level "unknown tool".
  */
 export function mcpAccessGuard(req: Request, res: Response, next: NextFunction): void {
-  if (res.locals.access !== "read") return next();
+  // The approval token approves over /api only; on /mcp it is read-only.
+  if (res.locals.access !== "read" && res.locals.access !== "approve") return next();
   const denied = calledTools(req.body).filter((n) => !isReadTool(n));
   if (denied.length === 0) return next();
   const id = (Array.isArray(req.body) ? req.body[0] : req.body)?.id ?? null;
@@ -85,9 +120,33 @@ export function mcpAccessGuard(req: Request, res: Response, next: NextFunction):
   });
 }
 
-/** /api: a read-only caller may only read. Anything that is not GET/HEAD/OPTIONS is refused. */
+/**
+ * /api: a read-only caller may only read (GET/HEAD/OPTIONS). An approval
+ * caller may read and use the approval routes, nothing else. When an approval
+ * token is configured (res.locals.approvalSeparate), the full token may no
+ * longer use the approval routes: whoever writes cannot also approve.
+ */
 export function apiAccessGuard(req: Request, res: Response, next: NextFunction): void {
-  if (res.locals.access !== "read") return next();
-  if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return next();
-  res.status(403).json({ error: "forbidden: this token is read-only", access: "read" });
+  const access = res.locals.access as Access | undefined;
+  const reading = req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS";
+  const approval = isApprovalRoute(req.method, req.path);
+  if (access === "read") {
+    if (reading) return next();
+    return void res.status(403).json({ error: "forbidden: this token is read-only", access: "read" });
+  }
+  if (access === "approve") {
+    if (reading || approval) return next();
+    return void res
+      .status(403)
+      .json({ error: "forbidden: the approval token can only read and approve or reject reviews", access: "approve" });
+  }
+  if (approval && res.locals.approvalSeparate === true) {
+    // `approval: true` tells the web UI to ask for the approval token and retry.
+    return void res.status(403).json({
+      error: "forbidden: approving or rejecting needs the approval token (AUTH_TOKEN_APPROVE), not the full token",
+      access: "full",
+      approval: true,
+    });
+  }
+  next();
 }

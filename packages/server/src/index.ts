@@ -57,6 +57,9 @@ try {
     if (process.env.AUTH_TOKEN_READONLY) {
       console.error("[understory] AUTH_TOKEN_READONLY is ignored in profile mode (read-only profile keys are not supported yet)");
     }
+    if (process.env.AUTH_TOKEN_APPROVE) {
+      console.error("[understory] AUTH_TOKEN_APPROVE is ignored in profile mode (each profile key approves its own reviews)");
+    }
 
     const adminToken = process.env.ADMIN_TOKEN;
     if (adminToken) {
@@ -81,6 +84,11 @@ try {
         auth.readOnly
           ? "[understory] auth: bearer token required for /mcp and /api; AUTH_TOKEN_READONLY grants read-only access"
           : "[understory] auth: bearer token required for /mcp and /api"
+      );
+      console.log(
+        auth.approve
+          ? "[understory] approvals: only AUTH_TOKEN_APPROVE may accept or reject reviews"
+          : "[understory] approvals: AUTH_TOKEN may accept or reject reviews (set AUTH_TOKEN_APPROVE to keep approval with a person)"
       );
     } else {
       console.log("[understory] auth: disabled (set AUTH_TOKEN to protect /mcp and /api)");

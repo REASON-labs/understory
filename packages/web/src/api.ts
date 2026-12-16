@@ -174,9 +174,53 @@ async function getText(url: string): Promise<string> {
   return res.text();
 }
 
+const APPROVAL_KEY = "understory-approval-token";
+
+/**
+ * The approval token (AUTH_TOKEN_APPROVE), when the server has one. Kept for
+ * this browser tab only (sessionStorage), so it is asked for again after the
+ * tab closes: approving stays a deliberate act.
+ */
+function approvalToken(): string {
+  return sessionStorage.getItem(APPROVAL_KEY) ?? "";
+}
+
+/**
+ * POST to an approval route (accept/reject). Uses the approval token when one
+ * is held for this tab. If the server answers that approving needs the
+ * approval token, ask for it once and retry.
+ */
+async function approvalPost<T>(url: string): Promise<T> {
+  const send = (token: string) =>
+    fetch(apiUrl(url), {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : authHeaders(),
+    });
+  let res = await send(approvalToken());
+  if (res.status === 401 && approvalToken()) {
+    // A stale approval token: drop it and fall back to asking.
+    sessionStorage.removeItem(APPROVAL_KEY);
+    res = await send("");
+  }
+  if (res.status === 403) {
+    const body = (await res.clone().json().catch(() => ({}))) as { approval?: unknown };
+    if (body.approval === true) {
+      const key = window.prompt("Approving needs the approval token (AUTH_TOKEN_APPROVE). Paste it to continue:")?.trim();
+      if (key) {
+        res = await send(key);
+        if (res.status !== 401 && res.status !== 403) sessionStorage.setItem(APPROVAL_KEY, key);
+      }
+    }
+  }
+  return parseBody<T>(res);
+}
+
 /** POST returning the JSON body for any status: callers branch on its own fields. */
 async function post<T>(url: string): Promise<T> {
-  const res = await fetch(apiUrl(url), { method: "POST", headers: authHeaders() });
+  return parseBody<T>(await fetch(apiUrl(url), { method: "POST", headers: authHeaders() }));
+}
+
+async function parseBody<T>(res: Response): Promise<T> {
   const body = await res.text();
   try {
     return JSON.parse(body) as T;
@@ -198,7 +242,7 @@ export const api = {
   profile: () => get<ProfileInfo>("/api/profile"),
   dreamStatus: () => get<DreamStatus>("/api/dream/status"),
   reviewDiff: (id: string) => getText(`/api/dream/reviews/${encodeURIComponent(id)}/diff`),
-  acceptReview: (id: string) => post<AcceptResult>(`/api/dream/reviews/${encodeURIComponent(id)}/accept`),
+  acceptReview: (id: string) => approvalPost<AcceptResult>(`/api/dream/reviews/${encodeURIComponent(id)}/accept`),
   rejectReview: (id: string) =>
-    post<{ ok: true; rejected: string } | { error: string }>(`/api/dream/reviews/${encodeURIComponent(id)}/reject`),
+    approvalPost<{ ok: true; rejected: string } | { error: string }>(`/api/dream/reviews/${encodeURIComponent(id)}/reject`),
 };

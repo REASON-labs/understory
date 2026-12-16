@@ -500,6 +500,25 @@ stop_server s12
 - **G2g** start the server with `AUTH_TOKEN_READONLY=x` and **no** `AUTH_TOKEN`: PASS if it refuses to start and says so.
 - **G2h** start it with no tokens on the default interface: PASS if the log shows `WARNING: auth is OFF`.
 
+### G2b. Approval token (`AUTH_TOKEN_APPROVE`)
+
+Only a person's token can approve; the full token can propose but not accept.
+```bash
+cp -a $WORK/synthetic-template $WORK/s12b
+start_server s12b 3829 $WORK/s12b AUTH_TOKEN=fulltok AUTH_TOKEN_APPROVE=apptok DREAM_MODE=review
+DREAM_SIGNALS=all node scripts/dream-now.mjs $WORK/s12b --mode review   # makes one pending review (uses the model)
+ID=$(curl -s -H 'Authorization: Bearer fulltok' http://localhost:3829/api/dream/reviews | node -pe 'JSON.parse(require("fs").readFileSync(0))[0]?.id')
+curl -s -o /dev/null -w "accept with full token: %{http_code}\n" -X POST -H 'Authorization: Bearer fulltok' http://localhost:3829/api/dream/reviews/$ID/accept
+curl -s -o /dev/null -w "chat with approval token: %{http_code}\n" -X POST -H 'Authorization: Bearer apptok' -H 'Content-Type: application/json' -d '{"messages":[]}' http://localhost:3829/api/chat
+curl -s -o /dev/null -w "accept with approval token: %{http_code}\n" -X POST -H 'Authorization: Bearer apptok' http://localhost:3829/api/dream/reviews/$ID/accept
+stop_server s12b
+```
+- **G2b-a** accept with the full token answers **403**, and the review is still listed. PASS.
+- **G2b-b** chat with the approval token answers **403**. PASS.
+- **G2b-c** accept with the approval token answers **200** and the dream's files appear in `$WORK/s12b`. PASS.
+- **G2b-d** in the web UI, logged in with `fulltok`, press Accept on a review: it asks for the approval token; paste `apptok` and it merges. PASS.
+- **G2b-e** start the server with `AUTH_TOKEN_APPROVE=x` and **no** `AUTH_TOKEN`: PASS if it refuses to start and says so.
+
 ### G3. Exact file API (`FILE_API=true`)
 
 Plain writes at exact paths, no model involved.
