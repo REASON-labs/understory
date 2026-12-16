@@ -242,9 +242,48 @@ describe("first run and dream now", () => {
     expect(startDreamNow(target())).toEqual({ started: true });
     expect(getDreamStatus().running).toBe(true);
     expect(startDreamNow(target())).toEqual({ started: false, reason: "a dream is running now" });
+    await vi.waitFor(() => expect(runDream).toHaveBeenCalledTimes(1));
     finish();
     await vi.waitFor(() => expect(getDreamStatus().running).toBe(false));
     expect(getDreamStatus().history).toHaveLength(1);
+  });
+
+  it("dream now is refused while a scheduled run is still listing its memories", async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.DREAM_INTERVAL = "1h";
+      process.env.DREAM_FIRST_RUN = "1m";
+      runDream.mockResolvedValue({ ran: false, reason: "nothing to do", signals: [], suppressed: [] });
+      let listed!: (t: ReturnType<typeof target>[]) => void;
+      startDreamer(() => new Promise((resolve) => (listed = resolve)));
+      await vi.advanceTimersByTimeAsync(60_000 + 10);
+      // The scheduled pass has started but not yet got its list of memories.
+      expect(getDreamStatus().running).toBe(true);
+      expect(startDreamNow(target())).toEqual({ started: false, reason: "a dream is running now" });
+      listed([target()]);
+      await vi.waitFor(() => expect(getDreamStatus().running).toBe(false));
+      expect(getDreamStatus().history).toHaveLength(1);
+    } finally {
+      delete process.env.DREAM_FIRST_RUN;
+      vi.useRealTimers();
+    }
+  });
+
+  it("records a scheduled run whose memory list failed, and keeps dreaming", async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.DREAM_INTERVAL = "1h";
+      process.env.DREAM_FIRST_RUN = "1m";
+      startDreamer(async () => {
+        throw new Error("no memories");
+      });
+      await vi.advanceTimersByTimeAsync(60_000 + 10);
+      expect(getDreamStatus().history[0]).toMatchObject({ ran: false, reason: "threw", error: "no memories" });
+      expect(getDreamStatus().running).toBe(false);
+    } finally {
+      delete process.env.DREAM_FIRST_RUN;
+      vi.useRealTimers();
+    }
   });
 });
 

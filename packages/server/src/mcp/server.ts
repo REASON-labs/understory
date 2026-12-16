@@ -110,6 +110,8 @@ export async function buildMcpServer(
       },
     },
     async ({ question, type, tags, directory }) => {
+      const refused = dotDirectory(directory);
+      if (refused) return refused;
       const scope = buildScope({ type, tags, directory });
       const { answer, source } = await runQueryCached(kb, question, {
         ...(scope ? { scope } : {}),
@@ -377,6 +379,8 @@ export async function buildMcpServer(
       },
     },
     async ({ query, type, tags, directory, limit }) => {
+      const refused = dotDirectory(directory);
+      if (refused) return refused;
       const scope = buildScope({ type, tags, directory });
       const hits = await kb.search(query, { ...(scope ?? {}), limit: limit ?? 10 });
       if (hits.length === 0) {
@@ -440,6 +444,8 @@ export async function buildMcpServer(
       },
     },
     async ({ directory }) => {
+      const refused = dotDirectory(directory);
+      if (refused) return refused;
       try {
         return { content: [{ type: "text", text: formatTree(await kb.listTree(directory?.trim() || "/")) }] };
       } catch (err) {
@@ -548,6 +554,19 @@ export async function buildMcpServer(
  * scope would still change the cache key and still suppress hot-memory Q&A
  * reuse, penalising every unscoped caller for no benefit.
  */
+/**
+ * Dot-folders (.git, .traces, ...) hold internal state, not concepts: a
+ * directory argument pointing into one is refused, as memory_read refuses
+ * a dot path.
+ */
+function dotDirectory(directory: string | undefined) {
+  if (!directory || !directory.split(/[\\/]/).some((seg) => seg.startsWith("."))) return null;
+  return {
+    content: [{ type: "text" as const, text: `Cannot use ${directory}: folders starting with "." are internal, not memory.` }],
+    isError: true,
+  };
+}
+
 function buildScope(args: {
   type?: string;
   tags?: string[];

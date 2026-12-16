@@ -134,6 +134,7 @@ export type UndoResult =
   | { ok: false; reason: "already_undone"; by: string }
   | { ok: false; reason: "conflict"; conflicts: string[] }
   | { ok: false; reason: "forgotten"; files: string[]; message: string }
+  | { ok: false; reason: "nothing_to_undo" }
   | { ok: false; reason: "error"; message: string };
 
 export type AcceptResult =

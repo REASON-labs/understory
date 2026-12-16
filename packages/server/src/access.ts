@@ -120,13 +120,15 @@ export function accessFor(provided: string, config: AuthConfig): Access | null {
  * Kept in one list so every guard and every new approval route agree.
  */
 export const APPROVAL_ROUTES: ReadonlyArray<{ method: string; path: RegExp }> = [
-  { method: "POST", path: /^\/dream\/reviews\/[^/]+\/(accept|reject)\/?$/ },
+  // Case-insensitive: Express matches routes regardless of letter case, so
+  // /DREAM/... reaches the same handler and must count as an approval route.
+  { method: "POST", path: /^\/dream\/reviews\/[^/]+\/(accept|reject)\/?$/i },
   // Undo a dream commit in the live memory (an accepted review or an apply-mode run).
-  { method: "POST", path: /^\/dream\/undo\/[^/]+\/?$/ },
+  { method: "POST", path: /^\/dream\/undo\/[^/]+\/?$/i },
 ];
 
 export const isApprovalRoute = (method: string, path: string): boolean =>
-  APPROVAL_ROUTES.some((r) => r.method === method && r.path.test(path));
+  APPROVAL_ROUTES.some((r) => r.method === method.toUpperCase() && r.path.test(path));
 
 /** Tool names a JSON-RPC body asks to call (a single request or a batch). */
 export function calledTools(body: unknown): string[] {

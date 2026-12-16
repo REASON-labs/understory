@@ -49,6 +49,12 @@ describe("frontmatter round-trip", () => {
     ).rejects.toMatchObject({ code: "INVALID_FRONTMATTER" });
   });
 
+  it("rejects concept paths inside dot-folders or named with a dot", async () => {
+    for (const p of ["/.traces/x.md", "/a/.hidden/b.md", "/.secret.md"]) {
+      await expect(kb.writeConcept(p, { type: "T" }, "body", "log"), p).rejects.toMatchObject({ code: "DOT_PATH" });
+    }
+  });
+
   it("rejects reserved filenames as concepts", async () => {
     await expect(
       kb.writeConcept("/index.md", { type: "T" }, "body", "log")

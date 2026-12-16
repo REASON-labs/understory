@@ -55,6 +55,8 @@ export function DreamHistory({
         setMessage("Already undone.");
       } else if (r.reason === "forgotten") {
         setMessage(r.message);
+      } else if (r.reason === "nothing_to_undo") {
+        setMessage("Nothing to undo: that change did not touch any concept.");
       } else if (r.reason === "not_found") {
         setMessage("That change is not in the live memory.");
       } else {

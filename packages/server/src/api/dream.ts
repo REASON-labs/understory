@@ -97,7 +97,8 @@ export function dreamRouter(kb: KnowledgeBase, label: string | null = null): Rou
 
   /**
    * Undo one dream commit in the live memory, as a new commit. 409 when a
-   * concept it changed was changed again since (or it is already undone).
+   * concept it changed was changed again since, it is already undone, or it
+   * changed no concept.
    * An approval route: with AUTH_TOKEN_APPROVE set, only that token may undo.
    */
   router.post("/dream/undo/:commit", async (req, res) => {

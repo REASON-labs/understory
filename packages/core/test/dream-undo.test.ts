@@ -96,6 +96,34 @@ describe("DreamReviews.undo", () => {
     expect(await exists("hub.md")).toBe(true);
   });
 
+  it("undo, redo, then undo again works, and only the last undo counts", async () => {
+    const accept = await acceptedDream();
+    const reviews = new DreamReviews(kb);
+    const first = await reviews.undo(accept);
+    const redo = await reviews.undo(first.ok ? first.commit : "");
+    expect(redo.ok).toBe(true);
+    const again = await reviews.undo(accept);
+    expect(again.ok).toBe(true);
+    expect(await exists("hub.md")).toBe(false);
+    expect(await reviews.undo(accept)).toMatchObject({ ok: false, reason: "already_undone", by: again.ok ? again.commit : "" });
+  });
+
+  it("does not undo a commit from inside a merged review, only the merge", async () => {
+    const accept = await acceptedDream();
+    const inner = git("rev-parse", `${accept}^2`).trim();
+    expect(await new DreamReviews(kb).undo(inner)).toEqual({ ok: false, reason: "not_found" });
+    const listed = (await kb.commitsWithPrefix("dream:")).map((c) => c.commit);
+    expect(listed).toContain(accept);
+    expect(listed).not.toContain(inner);
+  });
+
+  it("refuses a dream commit that changed no concept, and changes nothing", async () => {
+    git("commit", "-q", "--allow-empty", "-m", "dream: nothing happened");
+    const empty = git("rev-parse", "HEAD").trim();
+    expect(await new DreamReviews(kb).undo(empty)).toEqual({ ok: false, reason: "nothing_to_undo" });
+    expect(git("rev-parse", "HEAD").trim()).toBe(empty);
+  });
+
   it("only undoes dream commits in the live history", async () => {
     const reviews = new DreamReviews(kb);
     const handCommit = git("rev-parse", "HEAD").trim();

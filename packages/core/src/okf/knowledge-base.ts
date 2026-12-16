@@ -200,8 +200,11 @@ export class KnowledgeBase {
   async commitsWithPrefix(prefix: string, limit = 20): Promise<CommitSummary[]> {
     if (!this.git) return [];
     try {
+      // --first-parent: the live line only. A merged review's inner commits
+      // are not listed; its merge commit is, once.
       const out = await this.git.raw([
         "log",
+        "--first-parent",
         "--fixed-strings",
         `--grep=${prefix}`,
         `-n${limit * 4}`,

@@ -198,29 +198,15 @@ export function startDreamer(targets: () => Promise<DreamTarget[]>): void {
   // then every interval after the previous one started.
   const first = resolveFirstRun(every);
   state = { ...state, nextRunAt: Date.now() + first };
-  if (first !== every) console.log(`[understory] dreaming: first run ${process.env.DREAM_FIRST_RUN} after start`);
+  if (first !== every) {
+    console.log(`[understory] dreaming: first run ${Math.round(first / 1000)}s after start (DREAM_FIRST_RUN)`);
+  }
 
   const tick = async () => {
     state.nextRunAt = Date.now() + every;
     schedule(every);
     if (state.running) return; // never overlap dreams (a "Dream now" may be running)
-    try {
-      await dreamPass(await targets());
-    } catch (err) {
-      // Reached only if listing the memories itself failed.
-      const message = (err as Error).message;
-      record({
-        startedAt: new Date().toISOString(),
-        durationMs: 0,
-        ran: false,
-        reason: "threw",
-        filesChanged: [],
-        signals: [],
-        suppressed: [],
-        error: message,
-      });
-      console.error(`[understory] dream failed: ${message}`);
-    }
+    await dreamPass(targets);
   };
   const schedule = (ms: number) => {
     const timer = setTimeout(() => void tick(), ms);
@@ -245,10 +231,33 @@ function resolveFirstRun(every: number): number {
   return Math.max(ms, 60_000); // at least a minute, so a restart loop cannot dream in a loop
 }
 
-/** Dream each memory once, one after another, recording each run. */
-async function dreamPass(targets: DreamTarget[]): Promise<void> {
+/**
+ * Dream each memory once, one after another, recording each run. The running
+ * flag is set before the first await, so a "Dream now" and a scheduled pass
+ * can never both get past their `state.running` check.
+ */
+async function dreamPass(list: () => Promise<DreamTarget[]>): Promise<void> {
   state.running = true;
   try {
+    let targets: DreamTarget[];
+    try {
+      targets = await list();
+    } catch (err) {
+      // Listing the memories itself failed.
+      const message = (err as Error).message;
+      record({
+        startedAt: new Date().toISOString(),
+        durationMs: 0,
+        ran: false,
+        reason: "threw",
+        filesChanged: [],
+        signals: [],
+        suppressed: [],
+        error: message,
+      });
+      console.error(`[understory] dream failed: ${message}`);
+      return;
+    }
     // One memory after another: a local model serves one run at a time.
     for (const { kb, label } of targets) await dreamOne(kb, label);
   } finally {
@@ -264,7 +273,7 @@ async function dreamPass(targets: DreamTarget[]): Promise<void> {
  */
 export function startDreamNow(target: DreamTarget): { started: true } | { started: false; reason: string } {
   if (state.running) return { started: false, reason: "a dream is running now" };
-  void dreamPass([target]).catch((err: Error) => console.error(`[understory] dream now failed: ${err.message}`));
+  void dreamPass(async () => [target]).catch((err: Error) => console.error(`[understory] dream now failed: ${err.message}`));
   return { started: true };
 }
 

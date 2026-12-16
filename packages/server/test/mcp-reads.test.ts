@@ -82,4 +82,13 @@ describe("model-free read tools", () => {
     expect(svc).toContain("billing.md");
     expect(svc).not.toContain("dana.md");
   });
+
+  it("search and list refuse dot-folders, which hold internal state", async () => {
+    for (const directory of ["/.git", "/.traces", "/svc/../.git"]) {
+      const listed = await c.callTool({ name: "memory_list", arguments: { directory } });
+      expect(listed.isError, directory).toBe(true);
+      const searched = await c.callTool({ name: "memory_search", arguments: { query: "x", directory } });
+      expect(searched.isError, directory).toBe(true);
+    }
+  });
 });

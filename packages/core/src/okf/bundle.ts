@@ -18,6 +18,7 @@ export class BundleError extends Error {
       | "NOT_FOUND"
       | "INVALID_FRONTMATTER"
       | "NOT_MARKDOWN"
+      | "DOT_PATH"
   ) {
     super(message);
     this.name = "BundleError";
@@ -125,6 +126,11 @@ export class Bundle {
   private assertConceptPath(bundlePath: string): void {
     if (!bundlePath.endsWith(".md")) {
       throw new BundleError(`Concept paths must end in .md: ${bundlePath}`, "NOT_MARKDOWN");
+    }
+    // Dot-folders (.git, .traces) and dotfiles are internal state: a concept
+    // there would be hidden from reviews, listings and the graph.
+    if (bundlePath.split("/").some((seg) => seg.startsWith("."))) {
+      throw new BundleError(`Concept paths cannot contain a segment starting with ".": ${bundlePath}`, "DOT_PATH");
     }
     const base = path.posix.basename(bundlePath);
     if (RESERVED_FILENAMES.has(base)) {

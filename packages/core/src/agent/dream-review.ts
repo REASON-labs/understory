@@ -86,6 +86,8 @@ export type UndoResult =
   | { ok: false; reason: "conflict"; conflicts: string[] }
   /** Undoing would bring back something that was forgotten since; nothing was undone. */
   | { ok: false; reason: "forgotten"; files: string[]; message: string }
+  /** The commit changed no concept (an empty review or proposal); nothing was done. */
+  | { ok: false; reason: "nothing_to_undo" }
   | { ok: false; reason: "error"; message: string };
 
 /** Subject of the commit an undo makes; `dream:` so it is listed (and undoable) like the rest. */
@@ -268,15 +270,20 @@ export class DreamReviews {
     return this.kb.withWriteLock(async () => {
       const full = (await this.git.raw(["rev-parse", "--verify", "--quiet", `${commit}^{commit}`]).catch(() => "")).trim();
       if (!full) return { ok: false, reason: "not_found" } as const;
-      // Only commits in the live history, and only the dreamer's.
-      // (By output: simple-git does not reject when `merge-base --is-ancestor` exits 1.)
-      const onLive = (await this.git.raw(["merge-base", full, "HEAD"]).catch(() => "")).trim() === full;
+      // Only commits on the live line itself (the first-parent chain of HEAD:
+      // an accepted review's merge, or an apply-mode dream's own commits), not
+      // the commits inside a merged review branch, and only the dreamer's.
+      const live = new Set((await this.git.raw(["rev-list", "--first-parent", "HEAD"])).split("\n").filter(Boolean));
       const [subject, parents] = (await this.git.raw(["log", "-1", "--format=%s%x00%P", full])).split("\0");
-      if (!onLive || !subject.startsWith(DREAM_COMMIT_PREFIX)) return { ok: false, reason: "not_found" } as const;
-      const undoneBy = (
-        await this.git.raw(["log", "--fixed-strings", `--grep=${UNDO_TITLE_PREFIX}${full}`, "--format=%H", "-n1"])
-      ).trim();
+      if (!live.has(full) || !subject.startsWith(DREAM_COMMIT_PREFIX)) return { ok: false, reason: "not_found" } as const;
+      const undoneBy = await this.undoneBy(full);
       if (undoneBy) return { ok: false, reason: "already_undone", by: undoneBy } as const;
+      // An empty review or proposal changed no concept: nothing to put back.
+      const firstParent = parents.trim().split(/\s+/).filter(Boolean)[0];
+      const touched = firstParent
+        ? (await this.git.raw(["diff", "--name-only", firstParent, full])).split("\n").filter(Boolean)
+        : [];
+      if (!touched.some(isConceptChange)) return { ok: false, reason: "nothing_to_undo" } as const;
 
       await this.refreshIndex();
       if (await this.mergeInProgress()) await this.abortMerge();
@@ -322,6 +329,10 @@ export class DreamReviews {
           }
         }
         const filesChanged = staged.filter(isConceptChange).map((f) => "/" + f).sort();
+        if (filesChanged.length === 0) {
+          await this.abortRevert();
+          return { ok: false, reason: "nothing_to_undo" } as const;
+        }
         const resurrected = await this.resurrected(filesChanged);
         if (resurrected.length > 0) {
           await this.abortRevert();
@@ -344,9 +355,41 @@ export class DreamReviews {
         return { ok: true, commit: made, undone: full, filesChanged } as const;
       } catch (err) {
         await this.abortRevert();
+        // Rebuilding can leave new index.md / log.md files that reset does not remove.
+        await this.git
+          .raw(["clean", "-fq", "--", "log.md", "index.md", ":(glob)**/index.md"])
+          .catch(() => {});
         return { ok: false, reason: "error", message: (err as Error).message } as const;
       }
     });
+  }
+
+  /**
+   * The undo commit that currently keeps `full` undone, or "" when it is in
+   * effect. Follows the chain: an undo can itself be undone (a redo), and
+   * that redo undone again, so `full` is undone when the chain is odd.
+   */
+  private async undoneBy(full: string): Promise<string> {
+    const chain: string[] = [];
+    let target = full;
+    for (let i = 0; i < 50; i++) {
+      const out = await this.git.raw([
+        "log",
+        "--first-parent",
+        "--fixed-strings",
+        `--grep=${UNDO_TITLE_PREFIX}${target}`,
+        "--format=%H%x09%s",
+        "-n20",
+      ]);
+      const next = out
+        .split("\n")
+        .map((l) => l.split("\t"))
+        .find(([, s]) => s?.startsWith(`${UNDO_TITLE_PREFIX}${target} `) || s === `${UNDO_TITLE_PREFIX}${target}`);
+      if (!next) break;
+      chain.push(next[0]);
+      target = next[0];
+    }
+    return chain.length % 2 === 1 ? chain[chain.length - 1] : "";
   }
 
   /**

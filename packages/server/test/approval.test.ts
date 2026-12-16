@@ -92,6 +92,9 @@ describe("approval token settings", () => {
     expect(isApprovalRoute("POST", "/dream/reviews/abc/reject")).toBe(true);
     expect(isApprovalRoute("GET", "/dream/reviews/abc/diff")).toBe(false);
     expect(isApprovalRoute("POST", "/chat")).toBe(false);
+    // Express ignores letter case in routes, so the check must too.
+    expect(isApprovalRoute("POST", "/DREAM/Reviews/abc/ACCEPT")).toBe(true);
+    expect(isApprovalRoute("POST", "/Dream/Undo/abc123")).toBe(true);
   });
 });
 
@@ -103,6 +106,13 @@ describe("with AUTH_TOKEN_APPROVE set", () => {
     const res = await post(`/api/dream/reviews/${id}/accept`, FULL);
     expect(res.status).toBe(403);
     expect(await res.json()).toMatchObject({ approval: true });
+    expect(existsSync(path.join(root, "hub.md"))).toBe(false);
+  }, 30_000);
+
+  it("refuses accept with the full token when the URL is in another letter case", async () => {
+    const id = await makeReview();
+    const res = await post(`/api/DREAM/REVIEWS/${id}/ACCEPT`, FULL);
+    expect(res.status).toBe(403);
     expect(existsSync(path.join(root, "hub.md"))).toBe(false);
   }, 30_000);
 
