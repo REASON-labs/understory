@@ -1,11 +1,11 @@
 import express, { type Router } from "express";
-import { DREAM_COMMIT_PREFIX, DreamReviews, runDream, type KnowledgeBase } from "@understory/core";
+import { DREAM_COMMIT_PREFIX, DreamReviews, runDream, type KnowledgeBase } from "@thelibrary/core";
 import { getDreamStatus, startDreamNow } from "../dreamer.js";
 
 /**
  * Operator surface for the background dreamer.
  *
- * Dreaming is the one part of understory that mutates the bundle with nobody
+ * Dreaming is the one part of theLibrary that mutates the bundle with nobody
  * watching, on a timer, hours apart. Two questions were previously
  * unanswerable without reading stdout: "is it actually running, and how did
  * the last few runs go", and "what would it do if it ran right now".

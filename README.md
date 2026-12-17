@@ -1,4 +1,4 @@
-# understory 🌱
+# theLibrary 📚
 
 **Memory that grows.**
 
@@ -6,7 +6,7 @@ The layer beneath your agents: a self-wiring, plain-markdown memory. Every fact 
 
 Bundles follow the [Open Knowledge Format (OKF) v0.1 spec](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md) — plain markdown files with YAML frontmatter, readable by humans, diffable in git, portable across tools.
 
-Fork: [REASON-labs/understory](https://github.com/REASON-labs/understory) (primary) · [thecodacus/understory](https://github.com/thecodacus/understory) (upstream). See [What this fork adds](#what-this-fork-adds).
+Repository: [REASON-labs/thelibrary](https://github.com/REASON-labs/thelibrary). theLibrary began as a fork of [thecodacus/understory](https://github.com/thecodacus/understory) and is now maintained on its own; it no longer merges changes from there. See [What this fork adds](#what-this-fork-adds).
 
 **Three ways in, one agent:**
 
@@ -25,8 +25,8 @@ Fork: [REASON-labs/understory](https://github.com/REASON-labs/understory) (prima
 Clone your fork and build locally:
 
 ```bash
-git clone https://github.com/REASON-labs/understory.git
-cd understory
+git clone https://github.com/REASON-labs/thelibrary.git
+cd thelibrary
 cp .env.example .env   # add your API key
 docker compose up -d
 ```
@@ -35,7 +35,7 @@ The repo's [docker-compose.yml](docker-compose.yml) builds from source and mount
 
 ### Pre-built image
 
-This fork publishes `ghcr.io/reason-labs/understory` **only when a `v*` tag is
+This fork publishes `ghcr.io/reason-labs/thelibrary` **only when a `v*` tag is
 pushed**, so `:latest` is the newest release, not `main`. To run `main`, build
 from source as above. For a Portainer repository stack, use
 [docker-compose.portainer.yml](docker-compose.portainer.yml), which points at
@@ -75,7 +75,7 @@ LLM_API_BASE_URL=https://api.groq.com/openai/v1 LLM_API_KEY=gsk_... LLM_MODEL=ll
 LLM_API_BASE_URL=http://host.docker.internal:8080/v1 LLM_MODEL=
 ```
 
-> When understory runs in Docker, `localhost` is the container itself, not the
+> When theLibrary runs in Docker, `localhost` is the container itself, not the
 > host — so a llama-server on the host is reached at `host.docker.internal`
 > (the compose files above already map it via `extra_hosts`). Running from
 > source on the same box as llama-server, use `http://localhost:8080/v1`.
@@ -153,8 +153,8 @@ Or build the container yourself: `docker compose up --build` (the repo's [docker
 Dev mode (server on :3800, Vite HMR on :5180 with proxy):
 
 ```bash
-BUNDLE_ROOT=./sample-bundle pnpm --filter @understory/server dev
-pnpm --filter @understory/web dev
+BUNDLE_ROOT=./sample-bundle pnpm --filter @thelibrary/server dev
+pnpm --filter @thelibrary/web dev
 ```
 
 ## MCP registration (Claude Code / Desktop)
@@ -166,7 +166,7 @@ claude mcp add ustory \
   -e LLM_API_KEY=sk-... \
   -e LLM_API_FORMAT=openai \
   -e LLM_MODEL=deepseek-chat \
-  -- node /path/to/understory/packages/server/dist/mcp/stdio.js
+  -- node /path/to/thelibrary/packages/server/dist/mcp/stdio.js
 ```
 
 Or point an HTTP MCP client at `http://host:3800/mcp`.
@@ -287,38 +287,38 @@ Turn it on by pointing `PROFILES_ROOT` at a directory (it takes precedence over 
 
 ```yaml
 services:
-  understory:
+  thelibrary:
     # ...as in the quick start, plus:
     volumes:
-      - understory-profiles:/profiles
+      - thelibrary-profiles:/profiles
     environment:
       PROFILES_ROOT: /profiles
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}   # optional, enables the /admin API
 
 volumes:
-  understory-profiles:
+  thelibrary-profiles:
 ```
 
 Manage profiles with the bundled CLI. It works against a running server, which picks up changes on the next request:
 
 ```bash
-docker compose exec understory node server/dist/profiles-cli.js create work
+docker compose exec thelibrary node server/dist/profiles-cli.js create work
 # profile: work
-# api key: usk_...        <- shown once; only a hash is stored
+# api key: tlk_...        <- shown once; only a hash is stored
 
-docker compose exec understory node server/dist/profiles-cli.js list
-docker compose exec understory node server/dist/profiles-cli.js rotate work          # old key stops working
-docker compose exec understory node server/dist/profiles-cli.js remove work          # revokes the key, keeps the memory
-docker compose exec understory node server/dist/profiles-cli.js remove work --purge  # also deletes the memory
+docker compose exec thelibrary node server/dist/profiles-cli.js list
+docker compose exec thelibrary node server/dist/profiles-cli.js rotate work          # old key stops working
+docker compose exec thelibrary node server/dist/profiles-cli.js remove work          # revokes the key, keeps the memory
+docker compose exec thelibrary node server/dist/profiles-cli.js remove work --purge  # also deletes the memory
 ```
 
-From a source checkout the same commands are `PROFILES_ROOT=... pnpm --filter @understory/server profiles <command>`.
+From a source checkout the same commands are `PROFILES_ROOT=... pnpm --filter @thelibrary/server profiles <command>`.
 
 Give each agent its profile's key:
 
 ```bash
 claude mcp add --transport http work-memory http://host:3800/mcp \
-  --header "Authorization: Bearer usk_..."
+  --header "Authorization: Bearer tlk_..."
 ```
 
 The web UI asks for a key and opens that profile's memory. The sidebar shows which profile you are in, with a `switch` button to enter a different key.
@@ -356,17 +356,17 @@ The web UI uses relative URLs throughout, so it works behind a path-prefixing re
 
 ```bash
 # Tailscale
-tailscale serve --bg --set-path=/understory http://localhost:3800
+tailscale serve --bg --set-path=/thelibrary http://localhost:3800
 ```
 
 ```caddy
 # Caddy
-handle_path /understory/* {
+handle_path /thelibrary/* {
   reverse_proxy localhost:3800
 }
 ```
 
-One rule: open the UI with a trailing slash (`https://host/understory/`, not `.../understory`) — relative URLs resolve against the last path segment, so without the slash they escape the prefix. If your proxy can redirect `/understory` → `/understory/`, do that.
+One rule: open the UI with a trailing slash (`https://host/thelibrary/`, not `.../thelibrary`) — relative URLs resolve against the last path segment, so without the slash they escape the prefix. If your proxy can redirect `/thelibrary` → `/thelibrary/`, do that.
 
 ### Seed memory
 
@@ -417,7 +417,7 @@ produced it, so it can't be shown to respect the scope.
 
 ### Dreaming (autonomous consolidation)
 
-Set `DREAM_INTERVAL` (e.g. `6h`) and understory runs a consolidation pass on a
+Set `DREAM_INTERVAL` (e.g. `6h`) and theLibrary runs a consolidation pass on a
 timer. Deterministic signals decide whether there is anything to do, so a
 healthy memory costs nothing — no signals, no agent run, no tokens. The first
 run is one interval after boot, never at startup, and runs never overlap.
@@ -445,7 +445,7 @@ is being consolidated.
 
 #### Watching it
 
-Dreaming is the one part of understory that writes with nobody watching, hours
+Dreaming is the one part of theLibrary that writes with nobody watching, hours
 apart. Two endpoints exist to make that observable (both under `/api`, so
 `AUTH_TOKEN` protects them):
 
@@ -524,7 +524,7 @@ has git configured for the bundle; the host's git may refuse the root-owned
 files), ideally while no dream or mutation is running:
 
 ```bash
-docker compose exec understory git -C /bundle revert --no-edit <first>^..<last>
+docker compose exec thelibrary git -C /bundle revert --no-edit <first>^..<last>
 ```
 
 #### Review mode
@@ -705,7 +705,7 @@ This design mirrors the pattern in Karpathy's [LLM Wiki](https://gist.github.com
 ```bash
 pnpm -r build && pnpm test                 # unit tests, core + server (CI runs the same)
 node scripts/rollout-test.mjs <bundle>     # end-to-end on a temp COPY of <bundle>, real model (LLM_* env)
-pnpm --filter @understory/server exec tsx scripts/mcp-smoke.mts   # MCP stdio round-trip (needs SMOKE_BUNDLE + an API key)
+pnpm --filter @thelibrary/server exec tsx scripts/mcp-smoke.mts   # MCP stdio round-trip (needs SMOKE_BUNDLE + an API key)
 ```
 
 Unit tests mock the model, so they cannot show whether a prompt works.
@@ -734,16 +734,16 @@ Compared with [upstream](https://github.com/thecodacus/understory):
 | Config | Single `LLM_API_*` provider config (legacy per-provider keys removed); `HOST` / `BIND_ADDRESS` for who can connect; `BUNDLE_PATH` for the compose mount; every documented setting forwarded by both compose files |
 | Ops | `/health`; CI (build, tests, container image build) on every PR, Docker publish on release tags only; `docs/TESTING.md` with `scripts/rollout-test.mjs`, `make-test-bundle.mjs`, `dream-now.mjs`, `mcp-call.mjs` and `soak-report.mjs`; recall benchmark (`pnpm bench:recall`) |
 
-Upstream changes are merged in periodically (`git fetch upstream && git merge upstream/main`).
+Since the rename to theLibrary, upstream changes are no longer merged in. A fix from upstream can still be rebuilt here by hand, as its own PR.
 
 ## Updating a deployment
 
 The home deployment runs `docker-compose.yml` from a clone of this repo.
 
 ```bash
-cd /path/to/understory
+cd /path/to/thelibrary
 git rev-parse --short HEAD                         # note the current commit: your way back
-tar czf ~/understory-bundle-$(date +%F).tgz -C "$BUNDLE_PATH" .   # back up the bundle
+tar czf ~/thelibrary-bundle-$(date +%F).tgz -C "$BUNDLE_PATH" .   # back up the bundle
 git pull && docker compose up -d --build
 docker compose logs --tail 25                      # model, auth, step budget, mutation deadline, dreaming; read any WARNING
 ```

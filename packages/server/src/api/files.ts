@@ -1,6 +1,6 @@
 import express, { type Router } from "express";
 import { createHash } from "node:crypto";
-import { BundleError, type ConceptFrontmatter, type KnowledgeBase } from "@understory/core";
+import { BundleError, type ConceptFrontmatter, type KnowledgeBase } from "@thelibrary/core";
 
 /**
  * Exact file API (opt-in: FILE_API=true). Deterministic, no model: a caller that
@@ -68,7 +68,7 @@ export function filesRouter(kb: KnowledgeBase): Router {
 
   const fail = (res: express.Response, err: unknown) => {
     const status = statusOf(err);
-    if (status >= 500) console.error("[understory] file api:", (err as Error).message);
+    if (status >= 500) console.error("[thelibrary] file api:", (err as Error).message);
     res.status(status).json({ error: status >= 500 ? "internal server error" : (err as Error).message });
   };
 

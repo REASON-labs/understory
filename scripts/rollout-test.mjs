@@ -40,7 +40,7 @@ async function reachable(base) {
 }
 for (const v of ["LLM_API_BASE_URL", "LLM_API_KEY", "LLM_API_FORMAT", "LLM_MODEL"]) {
   if (!process.env[v]) {
-    console.error(`PREFLIGHT FAILED: ${v} is not set. Set all four LLM_* variables to the values your live understory uses.`);
+    console.error(`PREFLIGHT FAILED: ${v} is not set. Set all four LLM_* variables to the values your live thelibrary uses.`);
     process.exit(2);
   }
 }
@@ -259,7 +259,7 @@ await client.close();
 
 // ── S10-S11: dream guardrails (#20). Dreams are not an MCP tool, so these
 // drive the built core directly, on the same copy, after the server is closed.
-const { KnowledgeBase, runDream, DreamReviews } = await imp("@understory/core");
+const { KnowledgeBase, runDream, DreamReviews } = await imp("@thelibrary/core");
 const { execFileSync } = await import("node:child_process");
 const git = (...args) => execFileSync("git", ["-C", dest, ...args], { encoding: "utf8" });
 /** Working tree contents, minus run traces (written outside any transaction). */

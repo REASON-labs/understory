@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
-import type { KnowledgeBase } from "@understory/core";
+import type { KnowledgeBase } from "@thelibrary/core";
 import { accessFor, type AuthConfig } from "./access.js";
 import { bearerToken } from "./auth.js";
 import { ProfileError, type ProfileRegistry } from "./profiles.js";
@@ -26,7 +26,7 @@ function unauthorized(res: Response, message: string): void {
   // `mode` lets the UI ask for the right kind of key.
   res
     .status(401)
-    .set("WWW-Authenticate", 'Bearer realm="understory"')
+    .set("WWW-Authenticate", 'Bearer realm="thelibrary"')
     .json({ error: message, mode: "profiles" });
 }
 
@@ -45,7 +45,7 @@ export function singleMemoryHost(kb: KnowledgeBase, auth: string | AuthConfig | 
       if (!access) {
         res
           .status(401)
-          .set("WWW-Authenticate", 'Bearer realm="understory"')
+          .set("WWW-Authenticate", 'Bearer realm="thelibrary"')
           .json({ error: "unauthorized: set Authorization: Bearer <AUTH_TOKEN>", mode: "single" });
         return;
       }
@@ -83,7 +83,7 @@ export function profileMemoryHost(registry: ProfileRegistry): MemoryHost {
         })
         .catch((err: unknown) => {
           // An unreadable registry authenticates nobody.
-          console.error(`[understory] ${(err as Error).message}`);
+          console.error(`[thelibrary] ${(err as Error).message}`);
           const status = err instanceof ProfileError ? 503 : 500;
           res.status(status).json({ error: "profile registry unavailable" });
         });

@@ -10,7 +10,7 @@ Jay runs two git remotes. Agents use the appropriate one depending on the repo.
 | Git over SSH | ssh://git@192.168.254.223:2222 |
 | SSH alias | `forgejo` (port 2222) |
 
-Used for: all repos agents work on (understory, my-site, reason.direct, rentstuff, freestuff, earthseed.online, jaybb.com).
+Used for: all repos agents work on (thelibrary, my-site, reason.direct, rentstuff, freestuff, earthseed.online, jaybb.com).
 
 - Agents push `agent/*` branches to Forgejo and open PRs there.
 - **This address is private — do not publish it publicly.**

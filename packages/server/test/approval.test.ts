@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { KnowledgeBase, runDream } from "@understory/core";
+import { KnowledgeBase, runDream } from "@thelibrary/core";
 import { buildApp } from "../src/app.js";
 import { singleMemoryHost } from "../src/host.js";
 import { accessFor, isApprovalRoute, resolveAuthConfig, type AuthConfig } from "../src/access.js";
@@ -52,7 +52,7 @@ const post = (url: string, token: string) =>
 const get = (url: string, token: string) => fetch(`${base}${url}`, { headers: { Authorization: `Bearer ${token}` } });
 
 beforeEach(async () => {
-  root = mkdtempSync(path.join(tmpdir(), "understory-approval-"));
+  root = mkdtempSync(path.join(tmpdir(), "thelibrary-approval-"));
   kb = new KnowledgeBase(root, { gitAutocommit: true });
   await kb.ensureGitReady();
   await kb.writeConcept("/stray.md", fm("Stray"), "# Stray\n", "Added stray.");

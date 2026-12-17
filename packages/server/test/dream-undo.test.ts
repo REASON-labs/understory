@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
-import { DreamReviews, KnowledgeBase, runDream } from "@understory/core";
+import { DreamReviews, KnowledgeBase, runDream } from "@thelibrary/core";
 import { buildApp } from "../src/app.js";
 import { singleMemoryHost } from "../src/host.js";
 import type { AuthConfig } from "../src/access.js";
@@ -53,7 +53,7 @@ const post = (url: string, token: string) =>
 
 beforeEach(async () => {
   resetDreamState();
-  root = mkdtempSync(path.join(tmpdir(), "understory-undo-api-"));
+  root = mkdtempSync(path.join(tmpdir(), "thelibrary-undo-api-"));
   kb = new KnowledgeBase(root, { gitAutocommit: true });
   await kb.ensureGitReady();
   await kb.writeConcept("/stray.md", fm("Stray"), "# Stray\n", "Added stray.");

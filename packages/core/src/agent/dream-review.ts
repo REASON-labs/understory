@@ -596,7 +596,7 @@ export async function runInDreamWorktree(
   // The worktree is made from HEAD, so the dream must not miss live changes
   // that were never committed (a hand edit, a freshly initialized bundle).
   await kb.commitPending("snapshot before a review dream");
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "understory-dream-"));
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "thelibrary-dream-"));
   const wt = path.join(tmp, "bundle");
   await git.raw(["worktree", "add", "--detach", wt, "HEAD"]);
   const tracesBefore = new Set(await fs.readdir(path.join(wt, ".traces")).catch(() => [] as string[]));

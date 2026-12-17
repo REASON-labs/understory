@@ -5,7 +5,7 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import express from "express";
-import type { KnowledgeBase } from "@understory/core";
+import type { KnowledgeBase } from "@thelibrary/core";
 import { healthRouter } from "../src/api/health.js";
 import { bearerAuth } from "../src/auth.js";
 
@@ -36,7 +36,7 @@ function listen(app: express.Express): Promise<void> {
 }
 
 beforeEach(() => {
-  bundleRoot = mkdtempSync(path.join(tmpdir(), "understory-health-"));
+  bundleRoot = mkdtempSync(path.join(tmpdir(), "thelibrary-health-"));
   // /health reads LLM config; give it a valid generic one.
   process.env.LLM_API_BASE_URL = "http://localhost:8080/v1";
   process.env.LLM_API_FORMAT = "openai";

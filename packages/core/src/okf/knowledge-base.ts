@@ -110,8 +110,8 @@ export class KnowledgeBase {
       // at system scope.
       const email = await this.git.raw(["config", "--get", "user.email"]).catch(() => "");
       if (!email.trim()) {
-        await this.git.addConfig("user.name", "understory");
-        await this.git.addConfig("user.email", "understory@localhost");
+        await this.git.addConfig("user.name", "thelibrary");
+        await this.git.addConfig("user.email", "thelibrary@localhost");
       }
       if (!isRepo) {
         // --allow-empty: always produces the commit and proves committing
@@ -247,7 +247,7 @@ export class KnowledgeBase {
         const status = await this.git.status();
         if (!status.isClean()) await this.commit(`update: ${message}`);
       } catch (err) {
-        console.error(`[understory] git commit failed: ${(err as Error).message}`);
+        console.error(`[thelibrary] git commit failed: ${(err as Error).message}`);
       }
     });
   }
@@ -323,7 +323,7 @@ export class KnowledgeBase {
 
     if (failed.length > 0) {
       console.error(
-        `[understory] ROLLBACK INCOMPLETE — could not restore: ${failed.join(", ")}`
+        `[thelibrary] ROLLBACK INCOMPLETE — could not restore: ${failed.join(", ")}`
       );
     }
 
@@ -335,7 +335,7 @@ export class KnowledgeBase {
         await this.git.add(".");
         await this.commit(`revert: roll back failed mutation (${restored.length} file(s))`);
       } catch (err) {
-        console.error(`[understory] rollback commit failed: ${(err as Error).message}`);
+        console.error(`[thelibrary] rollback commit failed: ${(err as Error).message}`);
       }
     }
 
@@ -431,7 +431,7 @@ export class KnowledgeBase {
         await this.commit(`${action.toLowerCase()}: ${logSummary || conceptPath}`);
       } catch (err) {
         // Autocommit is best-effort; the KB write itself already succeeded.
-        console.error(`[understory] git autocommit failed: ${(err as Error).message}`);
+        console.error(`[thelibrary] git autocommit failed: ${(err as Error).message}`);
       }
     }
   }

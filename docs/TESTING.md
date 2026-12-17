@@ -39,8 +39,8 @@ show: how *your* model, bundle, host and Docker behave.
 ### 1.1 Update the code
 
 ```bash
-cd ~/understory                       # your clone of REASON-labs/understory
-git remote -v | head -1               # must say REASON-labs/understory
+cd ~/thelibrary                       # your clone of REASON-labs/thelibrary
+git remote -v | head -1               # must say REASON-labs/thelibrary
 git status --short                    # must print nothing
 git checkout main && git pull origin main
 pnpm install && pnpm -r build
@@ -59,7 +59,7 @@ machine itself:** `host.docker.internal` only works inside Docker, so use
 ```bash
 mkdir -p ~/ustory-test/logs
 cat > ~/ustory-test/env.sh <<'EOF'
-export REPO=~/understory
+export REPO=~/thelibrary
 export WORK=~/ustory-test
 export LIVE=/home/jay/ai/memory/understory
 export LLM_API_BASE_URL=http://localhost:8080/v1
@@ -419,9 +419,9 @@ another path from `filesChanged`.)
 ```bash
 mkdir -p $WORK/profiles; export PROFILES_ROOT=$WORK/profiles
 cd $REPO
-node packages/server/dist/profiles-cli.js create alpha     # copy the usk_... key shown
+node packages/server/dist/profiles-cli.js create alpha     # copy the tlk_... key shown
 node packages/server/dist/profiles-cli.js create beta      # copy that key too
-export KEY_A=usk_...  KEY_B=usk_...
+export KEY_A=tlk_...  KEY_B=tlk_...
 (cd $REPO && env PORT=3811 nohup node packages/server/dist/index.js > $WORK/logs/profiles.log 2>&1 & echo $! > $WORK/profiles.pid); sleep 5
 curl -s http://localhost:3811/health; echo
 ```
@@ -670,8 +670,8 @@ docker compose -p ustory-test up -d --build
 sleep 15
 docker compose -p ustory-test ps
 curl -s http://localhost:3831/health; echo
-docker compose -p ustory-test exec understory env | grep -E '^(GIT_AUTOCOMMIT|DREAM_|AGENT_MAX|LLM_TIMEOUT|MUTATION_ROLLBACK|CORS)'
-docker compose -p ustory-test exec understory git --version
+docker compose -p ustory-test exec thelibrary env | grep -E '^(GIT_AUTOCOMMIT|DREAM_|AGENT_MAX|LLM_TIMEOUT|MUTATION_ROLLBACK|CORS)'
+docker compose -p ustory-test exec thelibrary git --version
 ```
 (Set the four `LLM_*` lines to your real values, using the address the **container**
 can reach, normally `host.docker.internal`.)
@@ -716,7 +716,7 @@ stack. Every dream now waits on a branch for you; nothing changes without your a
 
 **Daily (2 minutes), from any shell:**
 ```bash
-node ~/understory/scripts/soak-report.mjs http://localhost:3800 -       # add the key instead of - if AUTH_TOKEN is set
+node ~/thelibrary/scripts/soak-report.mjs http://localhost:3800 -       # add the key instead of - if AUTH_TOKEN is set
 ```
 It prints whether dreaming is on, the last runs and their outcomes, and any pending
 reviews. Lines marked `!!` need a look. Exit code 1 means the same.
@@ -729,7 +729,7 @@ reviews. Lines marked `!!` need a look. Exit code 1 means the same.
 ```bash
 git -C $LIVE log --oneline --grep '^dream:' | head -20
 git -C $LIVE branch --list 'dream/*'
-node ~/understory/scripts/soak-report.mjs http://localhost:3800 -
+node ~/thelibrary/scripts/soak-report.mjs http://localhost:3800 -
 ```
 and write down: dreams run, outcomes (success / too_broad / unverified / rolled_back),
 how many you accepted, anything wrong you noticed in an accepted dream.
@@ -760,9 +760,9 @@ memory use climbs steadily.
 Only after section 4 says deploy. In order:
 
 ```bash
-cd ~/understory
-git rev-parse HEAD > ~/understory-previous-commit.txt          # the way back for code
-cp -a $LIVE ~/understory-bundle-backup-$(date +%Y%m%d-%H%M)    # the way back for data
+cd ~/thelibrary
+git rev-parse HEAD > ~/thelibrary-previous-commit.txt          # the way back for code
+cp -a $LIVE ~/thelibrary-bundle-backup-$(date +%Y%m%d-%H%M)    # the way back for data
 grep -n BUNDLE_PATH .env                                      # must point at the real bundle
 grep -nE 'AUTH_TOKEN|AUTH_TOKEN_READONLY|BIND_ADDRESS|AGENT_MUTATION_DEADLINE|DREAM_' .env   # settings you want in place; none of the new ones is required
 git pull origin main
@@ -777,7 +777,7 @@ Nothing new changes behaviour until you set it: the read-only token needs `AUTH_
 before), and `AGENT_MUTATION_DEADLINE` is off unless set (use about 90% of your calling agent's
 timeout, for example `270s` for 300 s).
 
-Rollback: `git checkout $(cat ~/understory-previous-commit.txt) && docker compose up -d --build`.
+Rollback: `git checkout $(cat ~/thelibrary-previous-commit.txt) && docker compose up -d --build`.
 To undo one bad dream: `git -C $LIVE revert -m 1 <commit>` (the accept commit) or
 `git -C $LIVE revert <commit>` for an apply-mode `dream:` commit; stop the container first
 if you restore the whole backup directory.

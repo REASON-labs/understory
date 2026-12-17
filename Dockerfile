@@ -8,7 +8,7 @@ COPY packages/web/package.json packages/web/
 RUN pnpm install --frozen-lockfile
 COPY packages packages
 RUN pnpm -r build
-RUN pnpm --filter @understory/server deploy --prod --legacy /deploy/server
+RUN pnpm --filter @thelibrary/server deploy --prod --legacy /deploy/server
 
 FROM node:22-alpine AS runtime
 # GIT_AUTOCOMMIT shells out to git (issue #21). Alpine ships none, and a bare
@@ -18,8 +18,8 @@ FROM node:22-alpine AS runtime
 # writable tree is the bundle.
 RUN apk add --no-cache git \
  && git config --system --add safe.directory '*' \
- && git config --system user.name "understory" \
- && git config --system user.email "understory@localhost"
+ && git config --system user.name "thelibrary" \
+ && git config --system user.email "thelibrary@localhost"
 WORKDIR /app
 COPY --from=build /deploy/server server
 COPY --from=build /app/packages/web/dist web/dist

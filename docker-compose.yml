@@ -1,6 +1,8 @@
 services:
-  understory:
+  thelibrary:
     build: .
+    # A fixed name, so `docker logs thelibrary` works whatever folder this runs from.
+    container_name: thelibrary
     ports:
       # BIND_ADDRESS picks which host interface publishes the port. The default
       # (all interfaces) is unchanged; use 127.0.0.1, or your Tailscale IP, to keep

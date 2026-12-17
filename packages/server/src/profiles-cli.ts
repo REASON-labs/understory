@@ -4,10 +4,10 @@
  * so it works next to a running server (which picks changes up on the next
  * request) and inside the container:
  *
- *   docker compose exec understory node server/dist/profiles-cli.js create work
+ *   docker compose exec thelibrary node server/dist/profiles-cli.js create work
  */
 import { promises as fs } from "node:fs";
-import { KnowledgeBase } from "@understory/core";
+import { KnowledgeBase } from "@thelibrary/core";
 import { ProfileError, ProfileRegistry } from "./profiles.js";
 
 const USAGE = `Usage: ustory-profiles <command>

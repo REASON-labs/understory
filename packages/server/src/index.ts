@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { KnowledgeBase, resolveFallbackConfig, resolveLlmTimeout, resolveMaxSteps, resolveModelConfig, resolveMutationDeadline } from "@understory/core";
+import { KnowledgeBase, resolveFallbackConfig, resolveLlmTimeout, resolveMaxSteps, resolveModelConfig, resolveMutationDeadline } from "@thelibrary/core";
 import express from "express";
 import { adminRouter } from "./admin.js";
 import { resolveAuthConfig } from "./access.js";
@@ -24,7 +24,7 @@ if (!profilesRoot && !bundleRoot) {
 /** Autocommit must be able to work before a memory serves requests (issue #21). */
 async function requireGitReady(kb: KnowledgeBase, label: string): Promise<void> {
   const gitReady = await kb.ensureGitReady();
-  if (gitReady.ok && gitReady.note) console.warn(`[understory] WARNING: ${gitReady.note}`);
+  if (gitReady.ok && gitReady.note) console.warn(`[thelibrary] WARNING: ${gitReady.note}`);
   if (!gitReady.ok) {
     throw new Error(
       `git autocommit is on (the default; set GIT_AUTOCOMMIT=false to disable) but cannot work for ${label}: ${gitReady.reason}`
@@ -50,18 +50,18 @@ try {
       res.json({ status: "ok", uptimeSeconds: Math.round(process.uptime()), mode: "profiles" });
     });
     serving = `${existing.length} profile(s) from ${registry.root}`;
-    console.log("[understory] auth: a profile API key is required for /mcp and /api");
+    console.log("[thelibrary] auth: a profile API key is required for /mcp and /api");
     if (process.env.AUTH_TOKEN) {
-      console.error("[understory] AUTH_TOKEN is ignored in profile mode — each profile has its own key");
+      console.error("[thelibrary] AUTH_TOKEN is ignored in profile mode — each profile has its own key");
     }
     if (process.env.AUTH_TOKEN_READONLY) {
-      console.error("[understory] AUTH_TOKEN_READONLY is ignored in profile mode (read-only profile keys are not supported yet)");
+      console.error("[thelibrary] AUTH_TOKEN_READONLY is ignored in profile mode (read-only profile keys are not supported yet)");
     }
     if (process.env.AUTH_TOKEN_APPROVE) {
-      console.error("[understory] AUTH_TOKEN_APPROVE is ignored in profile mode (each profile key approves its own reviews)");
+      console.error("[thelibrary] AUTH_TOKEN_APPROVE is ignored in profile mode (each profile key approves its own reviews)");
     }
     if (process.env.AUTH_TOKEN_PROPOSE) {
-      console.error("[understory] AUTH_TOKEN_PROPOSE is ignored in profile mode (propose-only profile keys are not supported yet)");
+      console.error("[thelibrary] AUTH_TOKEN_PROPOSE is ignored in profile mode (propose-only profile keys are not supported yet)");
     }
 
     const adminToken = process.env.ADMIN_TOKEN;
@@ -71,9 +71,9 @@ try {
         const created = (await registry.memories()).find((m) => m.name === name);
         if (created) await requireGitReady(created.kb, `profile "${name}"`);
       });
-      console.log("[understory] admin: profile management enabled at /admin (ADMIN_TOKEN)");
+      console.log("[thelibrary] admin: profile management enabled at /admin (ADMIN_TOKEN)");
     } else {
-      console.log("[understory] admin: /admin disabled (set ADMIN_TOKEN, or manage profiles with the CLI)");
+      console.log("[thelibrary] admin: /admin disabled (set ADMIN_TOKEN, or manage profiles with the CLI)");
     }
   } else {
     const kb = new KnowledgeBase(bundleRoot!, { gitAutocommit });
@@ -85,27 +85,27 @@ try {
     if (auth.full) {
       console.log(
         auth.readOnly
-          ? "[understory] auth: bearer token required for /mcp and /api; AUTH_TOKEN_READONLY grants read-only access"
-          : "[understory] auth: bearer token required for /mcp and /api"
+          ? "[thelibrary] auth: bearer token required for /mcp and /api; AUTH_TOKEN_READONLY grants read-only access"
+          : "[thelibrary] auth: bearer token required for /mcp and /api"
       );
       console.log(
         auth.approve
-          ? "[understory] approvals: only AUTH_TOKEN_APPROVE may accept or reject reviews"
-          : "[understory] approvals: AUTH_TOKEN may accept or reject reviews (set AUTH_TOKEN_APPROVE to keep approval with a person)"
+          ? "[thelibrary] approvals: only AUTH_TOKEN_APPROVE may accept or reject reviews"
+          : "[thelibrary] approvals: AUTH_TOKEN may accept or reject reviews (set AUTH_TOKEN_APPROVE to keep approval with a person)"
       );
       if (auth.propose) {
         console.log(
           gitAutocommit
-            ? "[understory] proposals: AUTH_TOKEN_PROPOSE may add and update, and each change waits as a review"
-            : "[understory] WARNING: AUTH_TOKEN_PROPOSE is set but GIT_AUTOCOMMIT is off, so its writes will be refused (a proposal is a git branch)"
+            ? "[thelibrary] proposals: AUTH_TOKEN_PROPOSE may add and update, and each change waits as a review"
+            : "[thelibrary] WARNING: AUTH_TOKEN_PROPOSE is set but GIT_AUTOCOMMIT is off, so its writes will be refused (a proposal is a git branch)"
         );
       }
     } else {
-      console.log("[understory] auth: disabled (set AUTH_TOKEN to protect /mcp and /api)");
+      console.log("[thelibrary] auth: disabled (set AUTH_TOKEN to protect /mcp and /api)");
       const bind = process.env.HOST || "0.0.0.0";
       if (bind === "0.0.0.0" || bind === "::") {
         console.warn(
-          "[understory] WARNING: auth is OFF and the server listens on all interfaces. Anyone who can reach this port can read " +
+          "[thelibrary] WARNING: auth is OFF and the server listens on all interfaces. Anyone who can reach this port can read " +
             "and WRITE this memory (memory_add, memory_update, memory_forget). Set AUTH_TOKEN, or restrict who can reach it " +
             "(HOST when running directly; BIND_ADDRESS for the compose port mapping)."
         );
@@ -113,11 +113,11 @@ try {
     }
   }
 } catch (err) {
-  console.error(`[understory] ${(err as Error).message}`);
+  console.error(`[thelibrary] ${(err as Error).message}`);
   process.exit(1);
 }
 
-if (gitAutocommit) console.log("[understory] git autocommit: enabled (bundle history is being recorded)");
+if (gitAutocommit) console.log("[thelibrary] git autocommit: enabled (bundle history is being recorded)");
 
 startDreamer(async () => (await host.memories()).map(({ kb, profile }) => ({ kb, label: profile })));
 
@@ -125,43 +125,43 @@ startDreamer(async () => (await host.memories()).map(({ kb, profile }) => ({ kb,
 try {
   const primaryConfig = resolveModelConfig();
   console.log(
-    `[understory] model: ${primaryConfig.format}:${primaryConfig.model || "auto"} @ ${primaryConfig.baseURL}`
+    `[thelibrary] model: ${primaryConfig.format}:${primaryConfig.model || "auto"} @ ${primaryConfig.baseURL}`
   );
   const fallbackConfig = resolveFallbackConfig();
   if (fallbackConfig) {
     console.log(
-      `[understory] fallback: ${fallbackConfig.format}:${fallbackConfig.model || "auto"} @ ${fallbackConfig.baseURL}`
+      `[thelibrary] fallback: ${fallbackConfig.format}:${fallbackConfig.model || "auto"} @ ${fallbackConfig.baseURL}`
     );
   }
 } catch (err) {
-  console.error(`[understory] LLM configuration error: ${(err as Error).message}`);
-  console.error("[understory] Set LLM_API_BASE_URL + LLM_API_KEY, or configure legacy env vars.");
+  console.error(`[thelibrary] LLM configuration error: ${(err as Error).message}`);
+  console.error("[thelibrary] Set LLM_API_BASE_URL + LLM_API_KEY, or configure legacy env vars.");
   process.exit(1);
 }
 
 console.log(
-  `[understory] cors: ${
+  `[thelibrary] cors: ${
     process.env.CORS_ORIGINS?.trim() || "same-origin only (set CORS_ORIGINS to allow browsers)"
   }`
 );
 
 const llmTimeout = resolveLlmTimeout();
-if (llmTimeout.warning) console.error(`[understory] ${llmTimeout.warning}`);
-console.log(`[understory] llm timeout: ${process.env.LLM_TIMEOUT && llmTimeout.ms != null ? process.env.LLM_TIMEOUT.trim() : "none"}`);
+if (llmTimeout.warning) console.error(`[thelibrary] ${llmTimeout.warning}`);
+console.log(`[thelibrary] llm timeout: ${process.env.LLM_TIMEOUT && llmTimeout.ms != null ? process.env.LLM_TIMEOUT.trim() : "none"}`);
 
 const maxSteps = resolveMaxSteps();
-if (maxSteps.warning) console.error(`[understory] ${maxSteps.warning}`);
-console.log(`[understory] agent max steps: ${maxSteps.steps}`);
+if (maxSteps.warning) console.error(`[thelibrary] ${maxSteps.warning}`);
+console.log(`[thelibrary] agent max steps: ${maxSteps.steps}`);
 const mutationDeadline = resolveMutationDeadline();
-if (mutationDeadline.warning) console.error(`[understory] ${mutationDeadline.warning}`);
-console.log(`[understory] mutation deadline: ${mutationDeadline.ms ? `${Math.round(mutationDeadline.ms / 1000)}s (write-only from 65%, no tools from 90%)` : "none"}`);
+if (mutationDeadline.warning) console.error(`[thelibrary] ${mutationDeadline.warning}`);
+console.log(`[thelibrary] mutation deadline: ${mutationDeadline.ms ? `${Math.round(mutationDeadline.ms / 1000)}s (write-only from 65%, no tools from 90%)` : "none"}`);
 
 const webDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../web/dist");
 const fileApi = process.env.FILE_API?.trim() === "true";
-console.log(`[understory] file api: ${fileApi ? "enabled (/api/file: exact create, replace and delete with the full token)" : "off"}`);
+console.log(`[thelibrary] file api: ${fileApi ? "enabled (/api/file: exact create, replace and delete with the full token)" : "off"}`);
 const app = buildApp(host, { webDist, admin, health, fileApi });
 
 const port = Number(process.env.PORT ?? 3800);
 app.listen(port, process.env.HOST || "0.0.0.0", () => {
-  console.log(`understory serving ${serving} on :${port} (web + /api + /mcp)`);
+  console.log(`thelibrary serving ${serving} on :${port} (web + /api + /mcp)`);
 });

@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { promises as fs } from "node:fs";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { KnowledgeBase } from "@understory/core";
+import { KnowledgeBase } from "@thelibrary/core";
 import { adminRouter } from "../src/admin.js";
 import { buildApp } from "../src/app.js";
 import { profileMemoryHost, singleMemoryHost } from "../src/host.js";
@@ -25,12 +26,23 @@ afterEach(async () => {
 describe("ProfileRegistry", () => {
   it("creates a profile with its own bundle directory and resolves it by key", async () => {
     const { key } = await registry.create("work");
-    expect(key).toMatch(/^usk_[A-Za-z0-9_-]{32}$/);
+    expect(key).toMatch(/^tlk_[A-Za-z0-9_-]{32}$/);
     await expect(fs.stat(path.join(root, "work"))).resolves.toBeTruthy();
 
     const resolved = await registry.resolve(key);
     expect(resolved?.name).toBe("work");
     expect(resolved?.kb.bundle.root).toBe(path.join(root, "work"));
+  });
+
+  it("still accepts a key made before the rename (usk_ prefix)", async () => {
+    await registry.create("work");
+    const file = path.join(root, "profiles.json");
+    const legacyKey = "usk_" + "a".repeat(32);
+    const reg = JSON.parse(await fs.readFile(file, "utf-8"));
+    reg.profiles[0].keyHash = createHash("sha256").update(legacyKey).digest("hex");
+    await fs.writeFile(file, JSON.stringify(reg));
+    const fresh = new ProfileRegistry(root);
+    expect((await fresh.resolve(legacyKey))?.name).toBe("work");
   });
 
   it("stores only a hash of the key, in an owner-only file", async () => {

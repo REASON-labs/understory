@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { KnowledgeBase } from "@understory/core";
+import { KnowledgeBase } from "@thelibrary/core";
 import { buildApp } from "../src/app.js";
 import { singleMemoryHost } from "../src/host.js";
 
