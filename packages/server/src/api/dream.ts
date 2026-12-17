@@ -1,6 +1,6 @@
 import express, { type Router } from "express";
 import { DREAM_COMMIT_PREFIX, DreamReviews, runDream, type KnowledgeBase } from "@understory/core";
-import { getDreamStatus } from "../dreamer.js";
+import { getDreamStatus, startDreamNow } from "../dreamer.js";
 
 /**
  * Operator surface for the background dreamer.
@@ -14,7 +14,7 @@ import { getDreamStatus } from "../dreamer.js";
  *
  * All routes sit under /api, so AUTH_TOKEN protects them when set.
  */
-export function dreamRouter(kb: KnowledgeBase): Router {
+export function dreamRouter(kb: KnowledgeBase, label: string | null = null): Router {
   const router = express.Router();
   // Reviews are git branches; without autocommit there are none.
   const reviews = () => (kb.gitEnabled ? new DreamReviews(kb) : null);
@@ -34,8 +34,9 @@ export function dreamRouter(kb: KnowledgeBase): Router {
       commits,
       reviews: pending,
       undo:
-        "Each history entry with commits has a revertCommand that undoes exactly that run; " +
-        "run it in the bundle directory. A single commit reverts with `git revert <commit>`.",
+        "POST /api/dream/undo/<commit> undoes one dream commit listed under commits (an accepted review " +
+        "or a commit an apply-mode dream made) as a new commit. By hand: each history entry with commits " +
+        "has a revertCommand that undoes exactly that run; run it in the bundle directory.",
     });
   });
 
@@ -92,6 +93,32 @@ export function dreamRouter(kb: KnowledgeBase): Router {
     const rejected = (await reviews()?.reject(req.params.id)) ?? false;
     if (!rejected) return void res.status(404).json({ error: "no such review" });
     res.json({ ok: true, rejected: `dream/${req.params.id}` });
+  });
+
+  /**
+   * Undo one dream commit in the live memory, as a new commit. 409 when a
+   * concept it changed was changed again since, it is already undone, or it
+   * changed no concept.
+   * An approval route: with AUTH_TOKEN_APPROVE set, only that token may undo.
+   */
+  router.post("/dream/undo/:commit", async (req, res) => {
+    const r = reviews();
+    if (!r) return void res.status(404).json({ error: "undo needs GIT_AUTOCOMMIT=true" });
+    const result = await r.undo(req.params.commit);
+    if (result.ok) return void res.json(result);
+    const status = result.reason === "not_found" ? 404 : result.reason === "error" ? 500 : 409;
+    res.status(status).json(result);
+  });
+
+  /**
+   * Dream now: start one dream of this memory in the background, following
+   * DREAM_MODE and the other dream settings. 202 when started; 409 while a
+   * dream is already running. Poll /dream/status for the result.
+   */
+  router.post("/dream/run", (_req, res) => {
+    const started = startDreamNow({ kb, label });
+    if (!started.started) return void res.status(409).json({ error: started.reason });
+    res.status(202).json({ started: true, status: "/api/dream/status" });
   });
 
   return router;

@@ -19,6 +19,8 @@ services:
       AUTH_TOKEN: ${AUTH_TOKEN:-}
       AUTH_REQUIRED: ${AUTH_REQUIRED:-}
       AUTH_TOKEN_READONLY: ${AUTH_TOKEN_READONLY:-}
+      AUTH_TOKEN_APPROVE: ${AUTH_TOKEN_APPROVE:-}
+      AUTH_TOKEN_PROPOSE: ${AUTH_TOKEN_PROPOSE:-}
       # Profiles (several isolated memories, one API key each): mount a volume
       # at /profiles and uncomment. See "Profiles" in the README.
       #PROFILES_ROOT: /profiles
@@ -56,4 +58,5 @@ services:
       DREAM_MAX_CHANGES: ${DREAM_MAX_CHANGES:-}
       DREAM_VERIFY: ${DREAM_VERIFY:-}
       DREAM_MODE: ${DREAM_MODE:-}
+      DREAM_FIRST_RUN: ${DREAM_FIRST_RUN:-}
     restart: unless-stopped

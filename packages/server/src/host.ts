@@ -51,6 +51,8 @@ export function singleMemoryHost(kb: KnowledgeBase, auth: string | AuthConfig | 
       }
       res.locals.memory = memory;
       res.locals.access = access;
+      // With an approval token set, only it may approve (apiAccessGuard).
+      res.locals.approvalSeparate = Boolean(config.approve);
       next();
     },
     async memories() {

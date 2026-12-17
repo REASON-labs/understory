@@ -76,10 +76,10 @@ export function buildApp(host: MemoryHost, options: AppOptions = {}): Express {
   // Routers close over one KnowledgeBase, so build them once per memory and
   // dispatch each request to the set belonging to the memory it resolved to.
   const routers = new WeakMap<KnowledgeBase, { mcp: Router; api: Router }>();
-  const routersFor = (kb: KnowledgeBase) => {
+  const routersFor = (kb: KnowledgeBase, profile: string | null = null) => {
     let set = routers.get(kb);
     if (!set) {
-      const api = express.Router().use(browseRouter(kb)).use(chatRouter(kb)).use(dreamRouter(kb));
+      const api = express.Router().use(browseRouter(kb)).use(chatRouter(kb)).use(dreamRouter(kb, profile));
       if (options.fileApi) api.use(filesRouter(kb));
       set = { mcp: mcpRouter(kb), api };
       routers.set(kb, set);
@@ -90,13 +90,13 @@ export function buildApp(host: MemoryHost, options: AppOptions = {}): Express {
 
   const authenticate: RequestHandler = (req, res, next) => host.authenticate(req, res, next);
 
-  app.use("/mcp", authenticate, mcpAccessGuard, (req, res, next) => routersFor(memoryOf(res).kb).mcp(req, res, next));
+  app.use("/mcp", authenticate, mcpAccessGuard, (req, res, next) => routersFor(memoryOf(res).kb, memoryOf(res).profile).mcp(req, res, next));
 
   // Which memory this caller is talking to — lets the UI label the profile.
   app.get("/api/profile", authenticate, (_req, res) => {
     res.json({ mode: host.mode, profile: memoryOf(res).profile });
   });
-  app.use("/api", authenticate, apiAccessGuard, (req, res, next) => routersFor(memoryOf(res).kb).api(req, res, next));
+  app.use("/api", authenticate, apiAccessGuard, (req, res, next) => routersFor(memoryOf(res).kb, memoryOf(res).profile).api(req, res, next));
 
   if (options.admin) app.use("/admin", options.admin);
 

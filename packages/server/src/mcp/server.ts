@@ -5,14 +5,16 @@ import {
   runMutation,
   runQueryCached,
   explainConcept,
+  formatTree,
   forgottenInText,
   formatForget,
   runForget,
   formatExplanation,
+  proposeMutation,
   type MutationOutcome,
   type QueryScope,
 } from "@understory/core";
-import { isReadTool } from "../access.js";
+import { mayCallTool, PROPOSE_TOOLS } from "../access.js";
 import { buildSeedMemory, seedInstructions } from "./seed.js";
 
 /**
@@ -30,12 +32,23 @@ import { buildSeedMemory, seedInstructions } from "./seed.js";
 // tool; they are not a security boundary. That is the read-only token.
 const READ_ONLY = { readOnlyHint: true, idempotentHint: true, openWorldHint: false } as const;
 const ADDITIVE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
+// Appended to the write tools' descriptions for a propose-only caller.
+const PROPOSE_NOTE =
+  "\n\nPROPOSE-ONLY ACCESS: this change is not applied. It is made in a copy of the memory and waits " +
+  "as a review until a human accepts it, so it will not show up in queries until then.";
 const DESTRUCTIVE = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } as const;
 
 export async function buildMcpServer(
   kb: KnowledgeBase,
   abortSignal?: AbortSignal,
-  options: { readOnly?: boolean } = {}
+  options: {
+    readOnly?: boolean;
+    /**
+     * Propose-only caller: the read tools plus memory_add, memory_update and
+     * memory_maintain, whose changes wait as a review instead of landing.
+     */
+    propose?: boolean;
+  } = {}
 ): Promise<McpServer> {
   // Seed generation must never prevent the server from starting — a missing
   // or empty bundle root degrades to a minimal seed, not a crash.
@@ -54,12 +67,16 @@ export async function buildMcpServer(
     { instructions: seedInstructions(seed) }
   );
 
-  // Read-only access: register every tool, then disable the write ones, so
-  // tools/list shows only what the caller may use and a call is refused.
+  // Restricted access: register every tool, then disable the ones the caller
+  // may not use, so tools/list shows only what it may use and a call is refused.
+  const access = options.propose ? "propose" : options.readOnly ? "read" : "full";
   const registerAll = server.registerTool.bind(server);
   server.registerTool = ((name: string, config: never, cb: never) => {
-    const tool = registerAll(name, config, cb);
-    if (options.readOnly && !isReadTool(name)) tool.disable();
+    const c = config as { description?: string };
+    const proposing = access === "propose" && PROPOSE_TOOLS.has(name);
+    const shown = proposing ? ({ ...c, description: `${c.description ?? ""}${PROPOSE_NOTE}` } as never) : config;
+    const tool = registerAll(name, shown, cb);
+    if (!mayCallTool(access, name)) tool.disable();
     return tool;
   }) as typeof server.registerTool;
 
@@ -93,6 +110,8 @@ export async function buildMcpServer(
       },
     },
     async ({ question, type, tags, directory }) => {
+      const refused = dotDirectory(directory);
+      if (refused) return refused;
       const scope = buildScope({ type, tags, directory });
       const { answer, source } = await runQueryCached(kb, question, {
         ...(scope ? { scope } : {}),
@@ -182,6 +201,45 @@ export async function buildMcpServer(
     };
   };
 
+  /** Propose-only: run the write in a copy of the bundle and report the review it waits in. */
+  const proposalResponse = async (instruction: string) => {
+    try {
+      const { outcome, review } = await proposeMutation(kb, instruction, { abortSignal });
+      if (!outcome.ok) return mutationOutcomeResponse(outcome);
+      const files = outcome.result.filesChanged.map((f) => `- ${f}`).join("\n") || "- none";
+      if (!review) {
+        return {
+          content: [
+            { type: "text" as const, text: `${outcome.result.summary}\n\nNothing changed, so there is nothing to review.` },
+          ],
+        };
+      }
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text:
+              `PROPOSED, NOT APPLIED. Review ${review.id} waits for a human to accept or reject it; ` +
+              `until then the memory is unchanged.\n\n${outcome.result.summary}\n\nFiles in the proposal:\n${files}`,
+          },
+        ],
+      };
+    } catch (err) {
+      return {
+        content: [{ type: "text" as const, text: `Cannot propose: ${(err as Error).message}` }],
+        isError: true,
+      };
+    }
+  };
+
+  /** Run a write instruction: for real, or as a proposal for a propose-only caller. */
+  const mutate = async (instruction: string) => {
+    if (options.propose) return proposalResponse(instruction);
+    const outcome = await runMutation(kb, instruction, { abortSignal });
+    await refreshSeed();
+    return mutationOutcomeResponse(outcome);
+  };
+
   server.registerTool(
     "memory_add",
     {
@@ -213,9 +271,7 @@ export async function buildMcpServer(
         `must use the write tools.\n\n` +
         `KNOWLEDGE TO RECORD:\n${content}` +
         (suggested_path ? `\n\nIf it fits, place new content at ${suggested_path}.` : "");
-      const outcome = await runMutation(kb, instruction, { abortSignal });
-      await refreshSeed();
-      return mutationOutcomeResponse(outcome);
+      return mutate(instruction);
     }
   );
 
@@ -233,9 +289,7 @@ export async function buildMcpServer(
     async ({ instruction }) => {
       const refused = await forgottenInputResponse(instruction);
       if (refused) return refused;
-      const outcome = await runMutation(kb, instruction, { abortSignal });
-      await refreshSeed();
-      return mutationOutcomeResponse(outcome);
+      return mutate(instruction);
     }
   );
 
@@ -296,6 +350,107 @@ export async function buildMcpServer(
       } catch (err) {
         return {
           content: [{ type: "text", text: `Cannot explain ${path}: ${(err as Error).message}` }],
+          isError: true,
+        };
+      }
+    }
+  );
+
+  /**
+   * Model-free reads (search, read, list). memory_query routes every question
+   * through the internal agent, which costs a model call and, on a local
+   * model, seconds to minutes. An agent that only needs to find or quote a
+   * concept can use these instead: plain keyword search and file reads, the
+   * same ones the internal agent uses, answered at once.
+   */
+  server.registerTool(
+    "memory_search",
+    {
+      title: "Search concepts (no model)",
+      annotations: READ_ONLY,
+      description:
+        "Deterministic (no LLM), instant: keyword search over the knowledge base. Returns ranked concepts with path, type, title, description and a snippet. Matching is literal, not semantic, so try synonyms before concluding something is absent; use memory_query for a reasoned answer. Read a hit in full with memory_read.",
+      inputSchema: {
+        query: z.string().describe("Keywords. May be empty when filtering by type, tags or directory only."),
+        type: z.string().optional().describe("Exact concept type filter"),
+        tags: z.array(z.string()).optional().describe("Require ALL of these tags"),
+        directory: z.string().optional().describe('Restrict to one directory subtree, e.g. "/services"'),
+        limit: z.number().int().min(1).max(50).optional().describe("Most hits to return (default 10, max 50)"),
+      },
+    },
+    async ({ query, type, tags, directory, limit }) => {
+      const refused = dotDirectory(directory);
+      if (refused) return refused;
+      const scope = buildScope({ type, tags, directory });
+      const hits = await kb.search(query, { ...(scope ?? {}), limit: limit ?? 10 });
+      if (hits.length === 0) {
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                `No keyword matches for "${query}"${scope ? ` (scoped: ${describeScope(scope)})` : ""}. ` +
+                `The search is literal: try other words, list the layout with memory_list, or ask memory_query.`,
+            },
+          ],
+        };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(hits, null, 2) }] };
+    }
+  );
+
+  server.registerTool(
+    "memory_read",
+    {
+      title: "Read a concept (no model)",
+      annotations: READ_ONLY,
+      description:
+        "Deterministic (no LLM), instant: one concept in full, frontmatter and markdown body, exactly as stored. Use memory_explain to see where its facts came from.",
+      inputSchema: {
+        path: z.string().describe('Bundle path of the concept, e.g. "/services/billing.md"'),
+      },
+    },
+    async ({ path }) => {
+      // Concepts only: never a dotfile or a dot-folder (.git config can hold
+      // remote credentials; .traces and .forgotten.json are internal state).
+      if (!path.endsWith(".md") || path.split(/[\\/]/).some((seg) => seg.startsWith("."))) {
+        return {
+          content: [{ type: "text", text: `Cannot read ${path}: only concept files (.md, outside dot-folders) can be read.` }],
+          isError: true,
+        };
+      }
+      try {
+        const c = await kb.readConcept(path);
+        return {
+          content: [
+            { type: "text", text: JSON.stringify({ path: c.path, frontmatter: c.frontmatter, body: c.body }, null, 2) },
+          ],
+        };
+      } catch (err) {
+        return { content: [{ type: "text", text: `Cannot read ${path}: ${(err as Error).message}` }], isError: true };
+      }
+    }
+  );
+
+  server.registerTool(
+    "memory_list",
+    {
+      title: "List the layout (no model)",
+      annotations: READ_ONLY,
+      description:
+        "Deterministic (no LLM), instant: the directory tree with each concept's file name and type. Pass a directory to list one subtree; use memory_search or memory_read for titles and content.",
+      inputSchema: {
+        directory: z.string().optional().describe('Directory to list, e.g. "/services". Default: the whole bundle.'),
+      },
+    },
+    async ({ directory }) => {
+      const refused = dotDirectory(directory);
+      if (refused) return refused;
+      try {
+        return { content: [{ type: "text", text: formatTree(await kb.listTree(directory?.trim() || "/")) }] };
+      } catch (err) {
+        return {
+          content: [{ type: "text", text: `Cannot list ${directory}: ${(err as Error).message}` }],
           isError: true,
         };
       }
@@ -368,6 +523,8 @@ export async function buildMcpServer(
         `or remove the link if the target is gone.\n${brokenList}\n\n` +
         `Follow the enrich / link-both-ways rules. Read concepts before editing.`;
 
+      // A proposal leaves the live graph as it was, so there is no after.
+      if (options.propose) return proposalResponse(instruction);
       const outcome = await runMutation(kb, instruction, { abortSignal });
       await refreshSeed();
       if (!outcome.ok) return mutationOutcomeResponse(outcome);
@@ -397,6 +554,19 @@ export async function buildMcpServer(
  * scope would still change the cache key and still suppress hot-memory Q&A
  * reuse, penalising every unscoped caller for no benefit.
  */
+/**
+ * Dot-folders (.git, .traces, ...) hold internal state, not concepts: a
+ * directory argument pointing into one is refused, as memory_read refuses
+ * a dot path.
+ */
+function dotDirectory(directory: string | undefined) {
+  if (!directory || !directory.split(/[\\/]/).some((seg) => seg.startsWith("."))) return null;
+  return {
+    content: [{ type: "text" as const, text: `Cannot use ${directory}: folders starting with "." are internal, not memory.` }],
+    isError: true,
+  };
+}
+
 function buildScope(args: {
   type?: string;
   tags?: string[];

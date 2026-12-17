@@ -84,10 +84,15 @@ export interface AppConfig {
   fallbackConfigured: boolean;
 }
 
-/** A dream waiting on a dream/* branch for accept or reject (DREAM_MODE=review). */
+/**
+ * A change waiting on a dream/* branch for accept or reject: a dream run
+ * (DREAM_MODE=review) or an agent's proposal (AUTH_TOKEN_PROPOSE).
+ */
 export interface DreamReview {
   id: string;
   branch: string;
+  /** Missing from servers older than proposals; treat as "dream". */
+  kind?: "dream" | "proposal";
   createdAt: string;
   title: string;
   summary: string;
@@ -104,7 +109,33 @@ export interface DreamStatus {
   running: boolean;
   nextRunAt: string | null;
   reviews: DreamReview[];
+  /** Dream commits in the live memory, newest first (survive restarts). */
+  commits?: { commit: string; date: string; message: string }[];
+  /** This process's recent runs, newest first (reset on restart). */
+  history?: DreamRun[];
 }
+
+/** One dream run as the server recorded it. */
+export interface DreamRun {
+  startedAt: string;
+  durationMs: number;
+  ran: boolean;
+  outcome?: string;
+  reason?: string;
+  summary?: string;
+  filesChanged: string[];
+  error?: string;
+  reviewBranch?: string;
+}
+
+export type UndoResult =
+  | { ok: true; commit: string; undone: string; filesChanged: string[] }
+  | { ok: false; reason: "not_found" }
+  | { ok: false; reason: "already_undone"; by: string }
+  | { ok: false; reason: "conflict"; conflicts: string[] }
+  | { ok: false; reason: "forgotten"; files: string[]; message: string }
+  | { ok: false; reason: "nothing_to_undo" }
+  | { ok: false; reason: "error"; message: string };
 
 export type AcceptResult =
   | { ok: true; commit: string; filesChanged: string[]; revertCommand: string }
@@ -174,9 +205,55 @@ async function getText(url: string): Promise<string> {
   return res.text();
 }
 
+const APPROVAL_KEY = "understory-approval-token";
+
+/**
+ * The approval token (AUTH_TOKEN_APPROVE), when the server has one. Kept for
+ * this browser tab only (sessionStorage), so it is asked for again after the
+ * tab closes: approving stays a deliberate act.
+ */
+function approvalToken(): string {
+  return sessionStorage.getItem(APPROVAL_KEY) ?? "";
+}
+
+/**
+ * POST to an approval route (accept, reject, undo). Uses the approval token when one
+ * is held for this tab. If the server answers that approving needs the
+ * approval token, ask for it once and retry.
+ */
+async function approvalPost<T>(url: string): Promise<T> {
+  const send = (token: string) =>
+    fetch(apiUrl(url), {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : authHeaders(),
+    });
+  let res = await send(approvalToken());
+  if (res.status === 401 && approvalToken()) {
+    // A stale approval token: drop it and fall back to asking.
+    sessionStorage.removeItem(APPROVAL_KEY);
+    res = await send("");
+  }
+  if (res.status === 403) {
+    const body = (await res.clone().json().catch(() => ({}))) as { approval?: unknown };
+    if (body.approval === true) {
+      const key = window
+        .prompt("This needs the approval token (AUTH_TOKEN_APPROVE). Paste it to continue:")
+        ?.trim();
+      if (key) {
+        res = await send(key);
+        if (res.status !== 401 && res.status !== 403) sessionStorage.setItem(APPROVAL_KEY, key);
+      }
+    }
+  }
+  return parseBody<T>(res);
+}
+
 /** POST returning the JSON body for any status: callers branch on its own fields. */
 async function post<T>(url: string): Promise<T> {
-  const res = await fetch(apiUrl(url), { method: "POST", headers: authHeaders() });
+  return parseBody<T>(await fetch(apiUrl(url), { method: "POST", headers: authHeaders() }));
+}
+
+async function parseBody<T>(res: Response): Promise<T> {
   const body = await res.text();
   try {
     return JSON.parse(body) as T;
@@ -198,7 +275,9 @@ export const api = {
   profile: () => get<ProfileInfo>("/api/profile"),
   dreamStatus: () => get<DreamStatus>("/api/dream/status"),
   reviewDiff: (id: string) => getText(`/api/dream/reviews/${encodeURIComponent(id)}/diff`),
-  acceptReview: (id: string) => post<AcceptResult>(`/api/dream/reviews/${encodeURIComponent(id)}/accept`),
+  acceptReview: (id: string) => approvalPost<AcceptResult>(`/api/dream/reviews/${encodeURIComponent(id)}/accept`),
   rejectReview: (id: string) =>
-    post<{ ok: true; rejected: string } | { error: string }>(`/api/dream/reviews/${encodeURIComponent(id)}/reject`),
+    approvalPost<{ ok: true; rejected: string } | { error: string }>(`/api/dream/reviews/${encodeURIComponent(id)}/reject`),
+  undoDream: (commit: string) => approvalPost<UndoResult>(`/api/dream/undo/${encodeURIComponent(commit)}`),
+  dreamNow: () => post<{ started: true } | { error: string }>("/api/dream/run"),
 };

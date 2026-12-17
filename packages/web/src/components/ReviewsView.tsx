@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { api, type AcceptResult, type DreamReview, type DreamStatus } from "../api";
+import { DreamHistory } from "./DreamHistory";
 
 /**
- * Pending dream reviews (DREAM_MODE=review, issue #37): read what a dream
- * would change, then accept it into the live memory or reject it.
+ * Pending reviews: dreams (DREAM_MODE=review, issue #37) and agents'
+ * proposals (AUTH_TOKEN_PROPOSE). Read what one would change, then accept it
+ * into the live memory or reject it.
  */
 export function ReviewsView({
   status,
@@ -21,7 +23,7 @@ export function ReviewsView({
   if (!status) return <p className="p-6 text-sm text-zinc-500">Loading…</p>;
   return (
     <div className="mx-auto max-w-4xl p-6">
-      <h1 className="mb-2 text-2xl font-bold">Dream reviews</h1>
+      <h1 className="mb-2 text-2xl font-bold">Reviews</h1>
       <ModeLine status={status} />
       {status.reviews.length === 0 ? (
         <p className="mt-6 text-sm text-zinc-500">No pending reviews.</p>
@@ -38,6 +40,7 @@ export function ReviewsView({
           ))}
         </div>
       )}
+      <DreamHistory status={status} onChanged={onChanged} onMemoryChanged={onMemoryChanged} />
     </div>
   );
 }
@@ -64,7 +67,9 @@ function ModeLine({ status }: { status: DreamStatus }) {
       )}{" "}
       Every {status.interval}
       {status.running ? "; a dream is running now." : next ? `; next run ${next}.` : "."}
-      {status.mode === "review" && status.reviews.length > 0 && " Dreaming pauses while a review is pending."}
+      {status.mode === "review" &&
+        status.reviews.some((r) => r.kind !== "proposal") &&
+        " Dreaming pauses while a dream review is pending."}
     </p>
   );
 }
@@ -93,7 +98,7 @@ function ReviewCard({
 
   const accept = async () => {
     const n = review.filesChanged.length;
-    if (!window.confirm(`Merge this dream into your live memory? It changes ${n} concept(s).`)) return;
+    if (!window.confirm(`Merge this ${review.kind === "proposal" ? "proposal" : "dream"} into your live memory? It changes ${n} concept(s).`)) return;
     setBusy(true);
     try {
       const result = await api.acceptReview(review.id);
@@ -127,7 +132,12 @@ function ReviewCard({
     if (!window.confirm("Discard this dream? Its changes are deleted and never reach your memory.")) return;
     setBusy(true);
     try {
-      await api.rejectReview(review.id);
+      const result = await api.rejectReview(review.id);
+      if ("error" in result) {
+        setOutcome({ kind: "error", text: `Not rejected: ${result.error}` });
+        setBusy(false);
+        return;
+      }
       onChanged();
     } catch (e) {
       setOutcome({ kind: "error", text: String(e) });
@@ -143,9 +153,16 @@ function ReviewCard({
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
             <div className="font-mono text-xs text-zinc-500">
+              <span
+                className={`mr-2 rounded px-1.5 py-0.5 font-sans ${review.kind === "proposal" ? "bg-amber-900/50 text-amber-200" : "bg-cyan-900/50 text-cyan-200"}`}
+              >
+                {review.kind === "proposal" ? "Agent proposal" : "Dream"}
+              </span>
               {review.branch} · {new Date(review.createdAt).toLocaleString()}
             </div>
-            <div className="mt-1 text-sm font-medium text-zinc-100">{review.title.replace(/^dream: review: /, "")}</div>
+            <div className="mt-1 text-sm font-medium text-zinc-100">
+              {review.title.replace(/^dream: (review|proposal): /, "")}
+            </div>
           </div>
           {outcome?.kind !== "accepted" && (
             <div className="flex shrink-0 gap-2">

@@ -14,7 +14,7 @@ vi.mock("@understory/core", async (importOriginal) => ({
 }));
 
 const { dreamRouter } = await import("../src/api/dream.js");
-const { startDreamer, getDreamStatus, resetDreamState } = await import("../src/dreamer.js");
+const { startDreamer, startDreamNow, getDreamStatus, resetDreamState } = await import("../src/dreamer.js");
 
 const commitsWithPrefix = vi.fn();
 let server: Server;
@@ -190,6 +190,100 @@ describe("startDreamer config validation", () => {
     process.env.DREAM_INTERVAL = "banana";
     startDreamer(async () => [{ kb: { bundle: { root: bundleRoot } } as unknown as KnowledgeBase, label: null }]);
     expect(getDreamStatus().enabled).toBe(false);
+  });
+});
+
+describe("first run and dream now", () => {
+  const target = () => ({ kb: { bundle: { root: bundleRoot } } as unknown as KnowledgeBase, label: null });
+
+  it("runs the first dream DREAM_FIRST_RUN after start, then every interval", async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.DREAM_INTERVAL = "1h";
+      process.env.DREAM_FIRST_RUN = "2m";
+      runDream.mockResolvedValue({ ran: false, reason: "nothing to do", signals: [], suppressed: [] });
+      startDreamer(async () => [target()]);
+      await vi.advanceTimersByTimeAsync(2 * 60_000 + 10);
+      expect(getDreamStatus().history).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(getDreamStatus().history).toHaveLength(2);
+    } finally {
+      delete process.env.DREAM_FIRST_RUN;
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores an invalid DREAM_FIRST_RUN and waits one interval", async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.DREAM_INTERVAL = "1h";
+      process.env.DREAM_FIRST_RUN = "soon";
+      runDream.mockResolvedValue({ ran: false, reason: "nothing to do", signals: [], suppressed: [] });
+      startDreamer(async () => [target()]);
+      expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/invalid DREAM_FIRST_RUN "soon"/));
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      expect(getDreamStatus().history).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(30 * 60_000 + 10);
+      expect(getDreamStatus().history).toHaveLength(1);
+    } finally {
+      delete process.env.DREAM_FIRST_RUN;
+      vi.useRealTimers();
+    }
+  });
+
+  it("dream now starts one run and refuses a second while it runs", async () => {
+    let finish!: () => void;
+    runDream.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ ran: false, reason: "nothing to do", signals: [], suppressed: [] });
+        })
+    );
+    expect(startDreamNow(target())).toEqual({ started: true });
+    expect(getDreamStatus().running).toBe(true);
+    expect(startDreamNow(target())).toEqual({ started: false, reason: "a dream is running now" });
+    await vi.waitFor(() => expect(runDream).toHaveBeenCalledTimes(1));
+    finish();
+    await vi.waitFor(() => expect(getDreamStatus().running).toBe(false));
+    expect(getDreamStatus().history).toHaveLength(1);
+  });
+
+  it("dream now is refused while a scheduled run is still listing its memories", async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.DREAM_INTERVAL = "1h";
+      process.env.DREAM_FIRST_RUN = "1m";
+      runDream.mockResolvedValue({ ran: false, reason: "nothing to do", signals: [], suppressed: [] });
+      let listed!: (t: ReturnType<typeof target>[]) => void;
+      startDreamer(() => new Promise((resolve) => (listed = resolve)));
+      await vi.advanceTimersByTimeAsync(60_000 + 10);
+      // The scheduled pass has started but not yet got its list of memories.
+      expect(getDreamStatus().running).toBe(true);
+      expect(startDreamNow(target())).toEqual({ started: false, reason: "a dream is running now" });
+      listed([target()]);
+      await vi.waitFor(() => expect(getDreamStatus().running).toBe(false));
+      expect(getDreamStatus().history).toHaveLength(1);
+    } finally {
+      delete process.env.DREAM_FIRST_RUN;
+      vi.useRealTimers();
+    }
+  });
+
+  it("records a scheduled run whose memory list failed, and keeps dreaming", async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.DREAM_INTERVAL = "1h";
+      process.env.DREAM_FIRST_RUN = "1m";
+      startDreamer(async () => {
+        throw new Error("no memories");
+      });
+      await vi.advanceTimersByTimeAsync(60_000 + 10);
+      expect(getDreamStatus().history[0]).toMatchObject({ ran: false, reason: "threw", error: "no memories" });
+      expect(getDreamStatus().running).toBe(false);
+    } finally {
+      delete process.env.DREAM_FIRST_RUN;
+      vi.useRealTimers();
+    }
   });
 });
 

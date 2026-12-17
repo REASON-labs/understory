@@ -491,7 +491,7 @@ curl -s -o /dev/null -w "tree with read-only token: %{http_code}\n" -H 'Authoriz
 ls $WORK/s12/people/dana.md
 stop_server s12
 ```
-- **G2a** `mc list` shows exactly three tools: `memory_query`, `memory_status`, `memory_explain`. PASS.
+- **G2a** `mc list` shows exactly the six read tools: `memory_query`, `memory_status`, `memory_explain`, `memory_search`, `memory_read`, `memory_list`. PASS.
 - **G2b** `memory_status` works with the read-only token (exit 0). PASS.
 - **G2c** each of the four write calls prints a "read-only and cannot call ..." message and the raw HTTP request answers **403**. PASS.
 - **G2d** chat with the read-only token answers **403**, the tree answers **200**. PASS.
@@ -499,6 +499,93 @@ stop_server s12
 - **G2f** with the **full** token (`KEY=fulltok mc list`) all seven tools are listed. PASS.
 - **G2g** start the server with `AUTH_TOKEN_READONLY=x` and **no** `AUTH_TOKEN`: PASS if it refuses to start and says so.
 - **G2h** start it with no tokens on the default interface: PASS if the log shows `WARNING: auth is OFF`.
+
+### G2a. Model-free reads
+
+`memory_search`, `memory_read` and `memory_list` answer with no model call.
+```bash
+cp -a $WORK/synthetic-template $WORK/s12a
+start_server s12a 3830 $WORK/s12a LLM_API_BASE_URL=http://127.0.0.1:9/v1
+PORT_T=3830
+time mc memory_search '{"query":"dana"}' | head -5
+mc memory_read '{"path":"/people/dana.md"}' | head -5
+mc memory_read '{"path":"/.git/config"}' | head -2
+mc memory_list '{}' | head -10
+stop_server s12a
+```
+The model URL points at a closed port, so anything that needed the model would fail.
+- **G2a-1** `memory_search` lists `/people/dana.md` in well under a second. PASS.
+- **G2a-2** `memory_read` prints Dana's frontmatter and body. PASS.
+- **G2a-3** `memory_read` of `/.git/config` is refused. PASS.
+- **G2a-4** `memory_list` prints the tree. PASS.
+
+### G2b. Approval token (`AUTH_TOKEN_APPROVE`)
+
+Only a person's token can approve; the full token can propose but not accept.
+```bash
+cp -a $WORK/synthetic-template $WORK/s12b
+start_server s12b 3829 $WORK/s12b AUTH_TOKEN=fulltok AUTH_TOKEN_APPROVE=apptok DREAM_MODE=review
+DREAM_SIGNALS=all node scripts/dream-now.mjs $WORK/s12b --mode review   # makes one pending review (uses the model)
+ID=$(curl -s -H 'Authorization: Bearer fulltok' http://localhost:3829/api/dream/reviews | node -pe 'JSON.parse(require("fs").readFileSync(0))[0]?.id')
+curl -s -o /dev/null -w "accept with full token: %{http_code}\n" -X POST -H 'Authorization: Bearer fulltok' http://localhost:3829/api/dream/reviews/$ID/accept
+curl -s -o /dev/null -w "chat with approval token: %{http_code}\n" -X POST -H 'Authorization: Bearer apptok' -H 'Content-Type: application/json' -d '{"messages":[]}' http://localhost:3829/api/chat
+curl -s -o /dev/null -w "accept with approval token: %{http_code}\n" -X POST -H 'Authorization: Bearer apptok' http://localhost:3829/api/dream/reviews/$ID/accept
+stop_server s12b
+```
+- **G2b-a** accept with the full token answers **403**, and the review is still listed. PASS.
+- **G2b-b** chat with the approval token answers **403**. PASS.
+- **G2b-c** accept with the approval token answers **200** and the dream's files appear in `$WORK/s12b`. PASS.
+- **G2b-d** in the web UI, logged in with `fulltok`, press Accept on a review: it asks for the approval token; paste `apptok` and it merges. PASS.
+- **G2b-e** start the server with `AUTH_TOKEN_APPROVE=x` and **no** `AUTH_TOKEN`: PASS if it refuses to start and says so.
+
+### G2c. Propose token (`AUTH_TOKEN_PROPOSE`)
+
+An agent's write waits as a review; only a person lets it in. Uses the model once.
+```bash
+cp -a $WORK/synthetic-template $WORK/s12c
+start_server s12c 3831 $WORK/s12c AUTH_TOKEN=fulltok AUTH_TOKEN_APPROVE=apptok AUTH_TOKEN_PROPOSE=proptok GIT_AUTOCOMMIT=true
+H='-H Accept:application/json,text/event-stream -H Content-Type:application/json'
+call() { curl -s $H -H "Authorization: Bearer $1" -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$2\",\"arguments\":$3}}" http://localhost:3831/mcp; }
+call proptok memory_add '{"content":"The staging database is backed up every Sunday at 02:00."}'
+grep -rl "Sunday" $WORK/s12c --include=*.md || echo "not live yet"
+ID=$(curl -s -H 'Authorization: Bearer proptok' http://localhost:3831/api/dream/reviews | node -pe 'JSON.parse(require("fs").readFileSync(0))[0]?.id')
+curl -s -o /dev/null -w "accept with propose token: %{http_code}\n" -X POST -H 'Authorization: Bearer proptok' http://localhost:3831/api/dream/reviews/$ID/accept
+call proptok memory_forget '{"path":"/index.md"}' ; echo
+curl -s -o /dev/null -w "accept with approval token: %{http_code}\n" -X POST -H 'Authorization: Bearer apptok' http://localhost:3831/api/dream/reviews/$ID/accept
+grep -rl "Sunday" $WORK/s12c --include=*.md
+stop_server s12c
+```
+- **G2c-a** `memory_add` answers `PROPOSED, NOT APPLIED. Review …` and the grep prints `not live yet`. PASS.
+- **G2c-b** the review list holds one entry with `"kind":"proposal"`; the web UI's Reviews panel shows it marked "Agent proposal". PASS.
+- **G2c-c** accept with the propose token answers **403**; `memory_forget` with it answers a 403 error that says propose-only. PASS.
+- **G2c-d** accept with the approval token answers **200** and the last grep finds the fact. PASS.
+- **G2c-e** restart with `GIT_AUTOCOMMIT=false`: the startup log warns, and `memory_add` with `proptok` answers `Cannot propose: … GIT_AUTOCOMMIT=true`. PASS.
+
+### G2d. Dream history, Undo and Dream now
+
+Uses the model for one dream.
+```bash
+cp -a $WORK/synthetic-template $WORK/s12d
+start_server s12d 3832 $WORK/s12d GIT_AUTOCOMMIT=true DREAM_MODE=apply DREAM_SIGNALS=all
+curl -s -o /dev/null -w "dream now: %{http_code}\n" -X POST http://localhost:3832/api/dream/run
+curl -s -o /dev/null -w "second dream now: %{http_code}\n" -X POST http://localhost:3832/api/dream/run
+# wait until "running": false
+until curl -s http://localhost:3832/api/dream/status | grep -q '"running":false'; do sleep 5; done
+# An apply run can make several commits; undo the last one it made.
+curl -s http://localhost:3832/api/dream/status | node -pe 'JSON.parse(require("fs").readFileSync(0)).history[0]?.commits'
+C=$(curl -s http://localhost:3832/api/dream/status | node -pe 'JSON.parse(require("fs").readFileSync(0)).history[0]?.commits?.at(-1)')
+# If that prints undefined, the dream changed nothing: record INFO and stop here.
+git -C $WORK/s12d show --stat $C | head
+curl -s -X POST http://localhost:3832/api/dream/undo/$C; echo
+git -C $WORK/s12d log -1 --format=%s
+curl -s -o /dev/null -w "undo again: %{http_code}\n" -X POST http://localhost:3832/api/dream/undo/$C
+stop_server s12d
+```
+- **G2d-a** dream now answers **202**, the second **409** while the first runs, and the history then shows one run. PASS.
+- **G2d-b** undo answers `"ok":true`, the files that commit changed are back as they were before it, and the last commit is `dream: undo <commit> …`. PASS. (A run with several commits is undone one commit at a time, newest first.)
+- **G2d-c** undo again answers **409** (`already_undone`). PASS.
+- **G2d-d** web UI, Reviews page: Dream history lists the dream commit and the undo, each with Undo; with `AUTH_TOKEN_APPROVE` set, Undo asks for the approval token. PASS.
+- **G2d-e** restart with `DREAM_INTERVAL=1h DREAM_FIRST_RUN=2m`: the startup log says `first run 120s after start` and a dream runs about two minutes in. PASS.
 
 ### G3. Exact file API (`FILE_API=true`)
 

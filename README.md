@@ -10,7 +10,7 @@ Fork: [REASON-labs/understory](https://github.com/REASON-labs/understory) (prima
 
 **Three ways in, one agent:**
 
-- **MCP server** — `memory_query` / `memory_add` / `memory_update` / `memory_status` / `memory_maintain` / `memory_explain` / `memory_forget` tools over stdio or streamable HTTP. Each call drives an internal LLM agent with the OKF spec in its system prompt.
+- **MCP server** — `memory_query` / `memory_add` / `memory_update` / `memory_status` / `memory_maintain` / `memory_explain` / `memory_forget` tools over stdio or streamable HTTP. Each of the query and write calls drives an internal LLM agent with the OKF spec in its system prompt. `memory_search` / `memory_read` / `memory_list` answer instantly with no model call.
 - **Web UI** — browse the bundle (tree, concept viewer, update log, conformance badge), see the memory as an Obsidian-style **force-directed graph** (drag/pan/zoom, colored by type, sized by connections, orphans ringed red, click to open), and chat with the same agent to test it. Tool calls render inline so you can watch it work.
 - **Query-path replay** — every agent run (query/mutation/chat) records its traversal (searches → reads → writes) as a compact notation, persisted under `<bundle>/.traces/`. The graph view lists recent runs; selecting one replays the path as numbered directed hops over the graph — visited concepts ringed, search hits dotted, everything else faded.
 - **CLI** — `pnpm agent:query "..."` / `pnpm agent:mutate "..."` smoke entries.
@@ -101,7 +101,7 @@ Then:
   ```bash
   claude mcp add --transport http ustory http://localhost:3800/mcp
   ```
-- Your agent now has `memory_query` / `memory_add` / `memory_update` / `memory_status` / `memory_maintain` / `memory_explain` / `memory_forget`, and gets a seed overview of the memory at every session start.
+- Your agent now has `memory_query` / `memory_add` / `memory_update` / `memory_status` / `memory_maintain` / `memory_explain` / `memory_forget`, plus the model-free `memory_search` / `memory_read` / `memory_list`, and gets a seed overview of the memory at every session start.
 
 Teach it something (`memory_add`: "We deploy on Fridays, never Mondays"), then open the graph and watch the concept wire itself in. Deploying with Portainer? See [Pre-built image](#pre-built-image).
 
@@ -201,12 +201,14 @@ AUTH_TOKEN_READONLY=$(openssl rand -hex 24)   # look, but never change
 
 | | `AUTH_TOKEN` | `AUTH_TOKEN_READONLY` | no / wrong token |
 |---|---|---|---|
-| `memory_query`, `memory_status`, `memory_explain` | yes | yes | 401 |
+| `memory_query`, `memory_status`, `memory_explain`, `memory_search`, `memory_read`, `memory_list` | yes | yes | 401 |
 | `memory_add`, `memory_update`, `memory_forget`, `memory_maintain` | yes | **403** | 401 |
 | `/api` GET (browse, search, graph, dream status and diffs) | yes | yes | 401 |
-| `/api` POST (web chat, accept or reject a dream) | yes | **403** | 401 |
+| `/api` POST (web chat, accept, reject or undo a dream) | yes\* | **403** | 401 |
 
-A read-only client's tool list shows only the three read tools. The check is made on the request itself (including each call inside a batch), so a client cannot get a write through by naming it anyway. It needs `AUTH_TOKEN` as well (otherwise the server is open and every caller already has full access), and the two must differ; the server refuses to start otherwise. Not available in profile mode, where each profile's key is full access to that profile.
+\* Unless `AUTH_TOKEN_APPROVE` is set: then only that token may accept, reject or undo (see [Approval token](#approval-token)).
+
+A read-only client's tool list shows only the read tools. The check is made on the request itself (including each call inside a batch), so a client cannot get a write through by naming it anyway. It needs `AUTH_TOKEN` as well (otherwise the server is open and every caller already has full access), and the two must differ; the server refuses to start otherwise. Not available in profile mode, where each profile's key is full access to that profile.
 
 ```bash
 claude mcp add --transport http ustory-readonly http://host:3800/mcp \
@@ -214,6 +216,47 @@ claude mcp add --transport http ustory-readonly http://host:3800/mcp \
 ```
 
 Every tool also declares behaviour hints (`readOnlyHint`, `destructiveHint`) so clients can prompt accordingly. These describe the tool; the read-only token is what enforces it.
+
+#### Approval token
+
+An agent that can write should not also be able to approve. Set a third token and keep it with a person:
+
+```bash
+AUTH_TOKEN_APPROVE=$(openssl rand -hex 24)    # the only token that can accept, reject or undo
+```
+
+| | `AUTH_TOKEN` | `AUTH_TOKEN_READONLY` | `AUTH_TOKEN_APPROVE` |
+|---|---|---|---|
+| Read tools over `/mcp`, `/api` GET | yes | yes | yes |
+| Write tools, web chat, file API | yes | **403** | **403** |
+| Accept or reject a review (dream or agent proposal) | **403** | **403** | yes |
+| Undo a dream commit | **403** | **403** | yes |
+
+With it unset, `AUTH_TOKEN` approves as before. The web UI asks for the approval token the first time you accept, reject or undo, and keeps it for that browser tab only. It needs `AUTH_TOKEN` as well and must differ from the other two tokens. Not available in profile mode.
+
+#### Propose token
+
+An agent you want to learn from, but not to change the memory on its own (a nightly job, a new
+agent you are still trying out), gets a fourth token:
+
+```bash
+AUTH_TOKEN_PROPOSE=$(openssl rand -hex 24)    # writes wait as a review instead of landing
+```
+
+With it, `memory_add`, `memory_update` and `memory_maintain` run as usual, but in a copy of the
+memory: a run that changes something is kept as a review on a `dream/*` branch, next to the
+dream reviews, and the tool answers `PROPOSED, NOT APPLIED. Review <id> waits…`. Nothing it
+proposes shows up in queries until a person accepts it in the web UI's Reviews panel (marked
+"Agent proposal"). A failed run leaves nothing behind. The token can also use every read tool
+and read over `/api`, but it cannot call `memory_forget`, chat in the web UI, write through the file API,
+or accept its own proposals. Pair it with `AUTH_TOKEN_APPROVE` so the agents that hold
+`AUTH_TOKEN` cannot accept them either.
+
+Proposals need `GIT_AUTOCOMMIT=true` (a proposal is a git branch); without it the write tools
+refuse. Unlike dream reviews, any number of proposals can wait at once, and a pending proposal
+does not pause dreaming. Two proposals that change the same concept are each checked when
+accepted, and the second answers `conflict` if the first changed it since. It needs `AUTH_TOKEN`
+as well and must differ from the other tokens. Not available in profile mode.
 
 ### Exact file API
 
@@ -340,6 +383,7 @@ Memory is a graph, not a pile of notes, and graphs rot: concepts go **orphaned**
 
 - **Write-time linking** — new knowledge either enriches the concept it belongs to (an attribute of an existing entity is patched in, not filed separately) or, when it's a distinct entity, is created *and* back-linked from related concepts. Contradictions are superseded in place, never left standing alongside the old value.
 - **`memory_maintain`** — a deterministic lint (orphans + broken links, surfaced in `memory_status` under `graph`) drives an internal agent to wire orphans into related concepts and fix dangling links. Run it periodically to counter drift; it's a no-op when the graph is already healthy.
+- **`memory_search`, `memory_read`, `memory_list`** — deterministic (no LLM), instant: keyword search (with the same `type`, `tags` and `directory` filters as `memory_query`), one concept in full exactly as stored, and the directory layout. For agents that only need to find or quote something, they skip the model call that `memory_query` makes. Search is literal, not semantic. `memory_read` reads concept files only (`.md`, never a dotfile or dot-folder).
 - **`memory_explain`** — deterministic (no LLM): for one concept, its recorded `sources` (with the agent run that wrote it), its change history (git when `GIT_AUTOCOMMIT` is on, otherwise `log.md`), and what links to and from it. Missing evidence is reported as a caveat rather than guessed.
 
 ### Scoped queries
@@ -505,7 +549,8 @@ curl -X POST localhost:3800/api/dream/reviews/<id>/reject   # discard
 (Add `-H "Authorization: Bearer $AUTH_TOKEN"` when auth is on.)
 
 - One review at a time: while one is pending, the next dream is skipped, so
-  unreviewed changes never stack.
+  unreviewed changes never stack. Agents' proposals ([Propose token](#propose-token))
+  are listed here too, with `"kind": "proposal"`, and do not hold dreams back.
 - A dream that fails, is too broad, or changes nothing leaves no branch.
 - Accept merges under the write lock. Your own edits made while the review was
   pending are fine: `log.md` keeps both sides' entries and every `index.md` is
@@ -517,11 +562,38 @@ curl -X POST localhost:3800/api/dream/reviews/<id>/reject   # discard
 - Pending reviews also show under `reviews` in `/api/dream/status`, and the
   dream log line says `dream ready for review: dream/<id>`.
 
+#### Dream history, Undo and Dream now
+
+Below the reviews, the web UI's **Reviews** page lists the dream changes in
+your live memory (accepted reviews, and commits an apply-mode dream made), each
+with **Undo**, plus the last few runs and a **Dream now** button. Over the API:
+
+```bash
+curl -X POST localhost:3800/api/dream/undo/<commit>   # undo one dream commit from /api/dream/status "commits"
+curl -X POST localhost:3800/api/dream/run             # Dream now: 202, runs in the background; 409 if one is running
+```
+
+- Undo makes a new `dream: undo <commit>` commit under the write lock, so
+  nothing is rewritten and the undo can itself be undone. `log.md` keeps its
+  history plus an entry for the undo, and every `index.md` is regenerated.
+- If a concept the dream changed was changed again since, undo answers `409`
+  with the paths and changes nothing. It also refuses (`409`) to bring back
+  anything that was forgotten since, to undo a commit that is already undone,
+  and to undo a commit that changed no concept (an empty review). Only
+  commits on the live line are listed and undoable: an accepted review is
+  undone as a whole through its merge, not commit by commit.
+- Undo is an approval route: with `AUTH_TOKEN_APPROVE` set, only that token may
+  undo. Dream now needs `AUTH_TOKEN`; it follows `DREAM_MODE` and the other
+  dream settings, works even when `DREAM_INTERVAL` is unset, and never runs
+  alongside a scheduled dream.
+- `DREAM_FIRST_RUN` (e.g. `10m`, at least a minute) runs the first scheduled
+  dream that long after start instead of one full interval later.
+
 #### Turning it on under Docker
 
 Set `DREAM_INTERVAL` (e.g. `6h`) in `.env` and recreate the container
 (`docker compose up -d`). Both compose files forward it, along with
-`DREAM_SIGNALS`, `DREAM_INSIGHTS`, `DREAM_MAX_CHANGES` and `DREAM_MODE`; it is off unless set, since dreaming
+`DREAM_SIGNALS`, `DREAM_INSIGHTS`, `DREAM_MAX_CHANGES`, `DREAM_MODE` and `DREAM_FIRST_RUN`; it is off unless set, since dreaming
 spends tokens with nobody watching. The startup log confirms it:
 `dreaming: every 6h — signals: ...`.
 
@@ -697,6 +769,8 @@ setting from `.env`; an empty value means "use the default".
 | `PORT` / `HOST` | `3800` / all interfaces | Port and interface when running node directly. In Docker the container always listens on 3800 and `BIND_ADDRESS` plus the compose port mapping decide who can connect |
 | `AUTH_TOKEN` / `AUTH_REQUIRED` | open / `false` | Bearer auth on `/mcp` and `/api`; refuse to start open |
 | `AUTH_TOKEN_READONLY` | unset | A second token that can only read (see [Read-only access](#read-only-access)); needs `AUTH_TOKEN` |
+| `AUTH_TOKEN_APPROVE` | unset | The only token that may accept or reject reviews and undo dream commits; `AUTH_TOKEN` loses those routes (see [Approval token](#approval-token)); needs `AUTH_TOKEN` |
+| `AUTH_TOKEN_PROPOSE` | unset | A token whose `memory_add`/`memory_update`/`memory_maintain` wait as a review instead of landing; reads otherwise, never forgets (see [Propose token](#propose-token)); needs `AUTH_TOKEN` and `GIT_AUTOCOMMIT=true` |
 | `BIND_ADDRESS` | all interfaces | Host interface the compose file publishes the port on (`127.0.0.1`, a Tailscale IP) |
 | `CORS_ORIGINS` | same-origin | Comma list, or `*` |
 | `FILE_API` | off | `true` mounts the [exact file API](#exact-file-api) at `/api/file` (full token only for writes) |
@@ -711,3 +785,4 @@ setting from `.env`; an empty value means "use the default".
 | `DREAM_MAX_CHANGES` | `15` | Concepts one dream may change before it is rolled back |
 | `DREAM_VERIFY` | `true` | Deterministic checks before a dream commits; `false` turns them off ([Verification](#verification-derived-concepts-and-step-limits)) |
 | `DREAM_MODE` | `apply` | `review` leaves each dream on a `dream/*` branch to accept or reject ([Review mode](#review-mode)) |
+| `DREAM_FIRST_RUN` | one interval | How long after start the first scheduled dream runs, at least `1m` ([Dream history](#dream-history-undo-and-dream-now)) |

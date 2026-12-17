@@ -57,6 +57,12 @@ try {
     if (process.env.AUTH_TOKEN_READONLY) {
       console.error("[understory] AUTH_TOKEN_READONLY is ignored in profile mode (read-only profile keys are not supported yet)");
     }
+    if (process.env.AUTH_TOKEN_APPROVE) {
+      console.error("[understory] AUTH_TOKEN_APPROVE is ignored in profile mode (each profile key approves its own reviews)");
+    }
+    if (process.env.AUTH_TOKEN_PROPOSE) {
+      console.error("[understory] AUTH_TOKEN_PROPOSE is ignored in profile mode (propose-only profile keys are not supported yet)");
+    }
 
     const adminToken = process.env.ADMIN_TOKEN;
     if (adminToken) {
@@ -82,6 +88,18 @@ try {
           ? "[understory] auth: bearer token required for /mcp and /api; AUTH_TOKEN_READONLY grants read-only access"
           : "[understory] auth: bearer token required for /mcp and /api"
       );
+      console.log(
+        auth.approve
+          ? "[understory] approvals: only AUTH_TOKEN_APPROVE may accept or reject reviews"
+          : "[understory] approvals: AUTH_TOKEN may accept or reject reviews (set AUTH_TOKEN_APPROVE to keep approval with a person)"
+      );
+      if (auth.propose) {
+        console.log(
+          gitAutocommit
+            ? "[understory] proposals: AUTH_TOKEN_PROPOSE may add and update, and each change waits as a review"
+            : "[understory] WARNING: AUTH_TOKEN_PROPOSE is set but GIT_AUTOCOMMIT is off, so its writes will be refused (a proposal is a git branch)"
+        );
+      }
     } else {
       console.log("[understory] auth: disabled (set AUTH_TOKEN to protect /mcp and /api)");
       const bind = process.env.HOST || "0.0.0.0";
