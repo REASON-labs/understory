@@ -6,7 +6,7 @@ import {
   runDream,
   type DreamReport,
   type KnowledgeBase,
-} from "@understory/core";
+} from "@thelibrary/core";
 
 const MIN_INTERVAL_MS = 5 * 60_000;
 const MAX_HISTORY = 20;
@@ -144,8 +144,8 @@ export function startDreamer(targets: () => Promise<DreamTarget[]>): void {
   const raw = process.env.DREAM_INTERVAL;
   const interval = parseDuration(raw);
   if (!interval) {
-    if (raw) console.error(`[understory] invalid DREAM_INTERVAL "${raw}" — dreaming disabled`);
-    else console.log("[understory] dreaming: disabled (set DREAM_INTERVAL, e.g. 6h, to enable)");
+    if (raw) console.error(`[thelibrary] invalid DREAM_INTERVAL "${raw}" — dreaming disabled`);
+    else console.log("[thelibrary] dreaming: disabled (set DREAM_INTERVAL, e.g. 6h, to enable)");
     return;
   }
 
@@ -155,11 +155,11 @@ export function startDreamer(targets: () => Promise<DreamTarget[]>): void {
   try {
     signals = [...resolveDreamSignals()].sort();
   } catch (err) {
-    console.error(`[understory] dreaming disabled: ${(err as Error).message}`);
+    console.error(`[thelibrary] dreaming disabled: ${(err as Error).message}`);
     return;
   }
   if (signals.length === 0) {
-    console.error("[understory] dreaming disabled: DREAM_SIGNALS enables nothing");
+    console.error("[thelibrary] dreaming disabled: DREAM_SIGNALS enables nothing");
     return;
   }
 
@@ -167,21 +167,21 @@ export function startDreamer(targets: () => Promise<DreamTarget[]>): void {
   try {
     mode = resolveDreamMode();
   } catch (err) {
-    console.error(`[understory] dreaming disabled: ${(err as Error).message}`);
+    console.error(`[thelibrary] dreaming disabled: ${(err as Error).message}`);
     return;
   }
   const maxChanges = resolveDreamMaxChanges();
-  if (maxChanges.warning) console.error(`[understory] ${maxChanges.warning}`);
+  if (maxChanges.warning) console.error(`[thelibrary] ${maxChanges.warning}`);
 
   const every = Math.max(interval, MIN_INTERVAL_MS);
   const clamped = every !== interval;
   console.log(
-    `[understory] dreaming: every ${raw}${clamped ? " (clamped to 5m minimum)" : ""} — signals: ${signals.join(", ")}; at most ${maxChanges.limit} concepts changed per run` +
+    `[thelibrary] dreaming: every ${raw}${clamped ? " (clamped to 5m minimum)" : ""} — signals: ${signals.join(", ")}; at most ${maxChanges.limit} concepts changed per run` +
       (mode === "review" ? "; REVIEW mode: changes wait on a dream/* branch for accept or reject" : "")
   );
   if (!signals.includes("duplicates")) {
     console.log(
-      "[understory] dreaming: duplicate-merge is OFF (it is the only signal that deletes; enable with DREAM_SIGNALS=all)"
+      "[thelibrary] dreaming: duplicate-merge is OFF (it is the only signal that deletes; enable with DREAM_SIGNALS=all)"
     );
   }
 
@@ -199,7 +199,7 @@ export function startDreamer(targets: () => Promise<DreamTarget[]>): void {
   const first = resolveFirstRun(every);
   state = { ...state, nextRunAt: Date.now() + first };
   if (first !== every) {
-    console.log(`[understory] dreaming: first run ${Math.round(first / 1000)}s after start (DREAM_FIRST_RUN)`);
+    console.log(`[thelibrary] dreaming: first run ${Math.round(first / 1000)}s after start (DREAM_FIRST_RUN)`);
   }
 
   const tick = async () => {
@@ -225,7 +225,7 @@ function resolveFirstRun(every: number): number {
   if (!raw) return every;
   const ms = parseDuration(raw);
   if (ms == null) {
-    console.error(`[understory] invalid DREAM_FIRST_RUN "${raw}" — first dream after one interval`);
+    console.error(`[thelibrary] invalid DREAM_FIRST_RUN "${raw}" — first dream after one interval`);
     return every;
   }
   return Math.max(ms, 60_000); // at least a minute, so a restart loop cannot dream in a loop
@@ -255,7 +255,7 @@ async function dreamPass(list: () => Promise<DreamTarget[]>): Promise<void> {
         suppressed: [],
         error: message,
       });
-      console.error(`[understory] dream failed: ${message}`);
+      console.error(`[thelibrary] dream failed: ${message}`);
       return;
     }
     // One memory after another: a local model serves one run at a time.
@@ -273,7 +273,7 @@ async function dreamPass(list: () => Promise<DreamTarget[]>): Promise<void> {
  */
 export function startDreamNow(target: DreamTarget): { started: true } | { started: false; reason: string } {
   if (state.running) return { started: false, reason: "a dream is running now" };
-  void dreamPass(async () => [target]).catch((err: Error) => console.error(`[understory] dream now failed: ${err.message}`));
+  void dreamPass(async () => [target]).catch((err: Error) => console.error(`[thelibrary] dream now failed: ${err.message}`));
   return { started: true };
 }
 
@@ -299,19 +299,19 @@ async function dreamOne(kb: KnowledgeBase, label: string | null): Promise<void> 
       ...(report.review ? { reviewBranch: report.review.branch } : {}),
     });
     if (!report.ran) {
-      console.log(`[understory] dream skipped${tag}: ${report.reason}`);
+      console.log(`[thelibrary] dream skipped${tag}: ${report.reason}`);
     } else if (report.review) {
       console.log(
-        `[understory] dream ready for review${tag}: ${report.review.branch}, ${report.filesChanged?.length ?? 0} concept(s) — see /api/dream/reviews`
+        `[thelibrary] dream ready for review${tag}: ${report.review.branch}, ${report.filesChanged?.length ?? 0} concept(s) — see /api/dream/reviews`
       );
     } else if (report.outcome === "success") {
       console.log(
-        `[understory] dream complete${tag}: ${report.filesChanged?.length ?? 0} file(s) changed — ${truncate(report.summary ?? "", 200)}`
+        `[thelibrary] dream complete${tag}: ${report.filesChanged?.length ?? 0} file(s) changed — ${truncate(report.summary ?? "", 200)}`
       );
     } else {
       // Anything other than success is worth stderr: this ran unattended.
       console.error(
-        `[understory] dream ${report.outcome}${tag}: ${truncate(report.summary ?? "", 200)}`
+        `[thelibrary] dream ${report.outcome}${tag}: ${truncate(report.summary ?? "", 200)}`
       );
     }
   } catch (err) {
@@ -328,7 +328,7 @@ async function dreamOne(kb: KnowledgeBase, label: string | null): Promise<void> 
       ...(label ? { label } : {}),
       root: kb.bundle.root,
     });
-    console.error(`[understory] dream failed${tag}: ${message}`);
+    console.error(`[thelibrary] dream failed${tag}: ${message}`);
   }
 }
 

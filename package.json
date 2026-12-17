@@ -1,5 +1,5 @@
 {
-  "name": "understory",
+  "name": "thelibrary",
   "version": "0.1.0",
   "private": true,
   "description": "LLM-managed knowledge base following the OKF spec \u2014 MCP server + web UI",
@@ -7,9 +7,9 @@
     "test": "pnpm -r test",
     "build": "pnpm -r build",
     "dev": "pnpm --parallel -r dev",
-    "agent:query": "pnpm --filter @understory/core agent:query",
-    "agent:mutate": "pnpm --filter @understory/core agent:mutate",
-    "bench:recall": "pnpm --filter @understory/server exec tsx ../../bench/recall/run.ts"
+    "agent:query": "pnpm --filter @thelibrary/core agent:query",
+    "agent:mutate": "pnpm --filter @thelibrary/core agent:mutate",
+    "bench:recall": "pnpm --filter @thelibrary/server exec tsx ../../bench/recall/run.ts"
   },
   "engines": {
     "node": ">=20"

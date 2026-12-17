@@ -28,7 +28,7 @@ export function adminRouter(
     if (!tokenMatches(bearerToken(req), adminToken)) {
       res
         .status(401)
-        .set("WWW-Authenticate", 'Bearer realm="understory-admin"')
+        .set("WWW-Authenticate", 'Bearer realm="thelibrary-admin"')
         .json({ error: "unauthorized: set Authorization: Bearer <ADMIN_TOKEN>" });
       return;
     }
@@ -55,7 +55,7 @@ export function adminRouter(
         // Revoke it; any existing bundle directory is left untouched.
         await registry.remove(created.name).catch(() => {});
         const reason = (err as Error).message;
-        console.error(`[understory] profile "${created.name}" was not created: ${reason}`);
+        console.error(`[thelibrary] profile "${created.name}" was not created: ${reason}`);
         res.status(500).json({ error: `profile was not created: ${reason}` });
         return;
       }

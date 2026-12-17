@@ -5,10 +5,10 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import express from "express";
-import type { KnowledgeBase } from "@understory/core";
+import type { KnowledgeBase } from "@thelibrary/core";
 
 const runDream = vi.hoisted(() => vi.fn());
-vi.mock("@understory/core", async (importOriginal) => ({
+vi.mock("@thelibrary/core", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   runDream,
 }));
@@ -33,7 +33,7 @@ function start(): Promise<void> {
 }
 
 beforeEach(async () => {
-  bundleRoot = mkdtempSync(path.join(tmpdir(), "understory-dream-"));
+  bundleRoot = mkdtempSync(path.join(tmpdir(), "thelibrary-dream-"));
   runDream.mockReset();
   commitsWithPrefix.mockReset().mockResolvedValue([]);
   resetDreamState();

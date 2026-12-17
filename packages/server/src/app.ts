@@ -2,7 +2,7 @@ import path from "node:path";
 import { existsSync } from "node:fs";
 import express, { type Express, type RequestHandler, type Router } from "express";
 import cors from "cors";
-import type { KnowledgeBase } from "@understory/core";
+import type { KnowledgeBase } from "@thelibrary/core";
 import { mcpRouter } from "./mcp/http.js";
 import { browseRouter } from "./api/browse.js";
 import { chatRouter } from "./api/chat.js";
@@ -127,7 +127,7 @@ export function buildApp(host: MemoryHost, options: AppOptions = {}): Express {
         return;
       }
       const status = err.status ?? err.statusCode ?? 500;
-      if (status >= 500) console.error("[understory] unhandled error:", err.message);
+      if (status >= 500) console.error("[thelibrary] unhandled error:", err.message);
       res.status(status).json({ error: status >= 500 ? "internal server error" : err.message });
     }
   );

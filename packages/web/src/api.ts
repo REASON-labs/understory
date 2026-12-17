@@ -144,10 +144,18 @@ export type AcceptResult =
   | { ok: false; reason: "forgotten"; files: string[]; message: string }
   | { ok: false; reason: "error"; message: string };
 
-const TOKEN_KEY = "understory-token";
+const TOKEN_KEY = "thelibrary-token";
+/** Where the token was saved before the rename to theLibrary; moved once on first read. */
+const LEGACY_TOKEN_KEY = "understory-token";
 
 export function getAuthToken(): string {
-  return localStorage.getItem(TOKEN_KEY) ?? "";
+  const token = localStorage.getItem(TOKEN_KEY);
+  if (token !== null) return token;
+  const legacy = localStorage.getItem(LEGACY_TOKEN_KEY);
+  if (legacy === null) return "";
+  localStorage.setItem(TOKEN_KEY, legacy);
+  localStorage.removeItem(LEGACY_TOKEN_KEY);
+  return legacy;
 }
 
 export function setAuthToken(token: string): void {
@@ -175,7 +183,7 @@ export class ApiError extends Error {
 
 /**
  * Resolve an API path against the page URL so calls work when the UI is served
- * behind a path-prefixing reverse proxy (e.g. https://host/understory/), where
+ * behind a path-prefixing reverse proxy (e.g. https://host/thelibrary/), where
  * a root-absolute "/api/..." would escape the prefix. Matches how the page's
  * relative asset URLs resolve.
  */
@@ -205,7 +213,7 @@ async function getText(url: string): Promise<string> {
   return res.text();
 }
 
-const APPROVAL_KEY = "understory-approval-token";
+const APPROVAL_KEY = "thelibrary-approval-token";
 
 /**
  * The approval token (AUTH_TOKEN_APPROVE), when the server has one. Kept for

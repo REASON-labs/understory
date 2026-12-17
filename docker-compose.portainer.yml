@@ -6,8 +6,8 @@
 # .github/workflows/docker.yml), so :latest is the newest release, not main.
 # To run unreleased main, use docker-compose.yml, which builds from source.
 services:
-  understory:
-    image: ghcr.io/reason-labs/understory:latest
+  thelibrary:
+    image: ghcr.io/reason-labs/thelibrary:latest
     ports:
       # BIND_ADDRESS picks which host interface publishes the port (default: all).
       # Use 127.0.0.1 or your Tailscale IP to keep the memory off the wider network.

@@ -12,8 +12,8 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
  * landing. The agent run inside the proposal is a stub that writes one
  * concept, so no model is involved; core's propose tests cover the run.
  */
-vi.mock("@understory/core", async (importOriginal) => {
-  const core = await importOriginal<typeof import("@understory/core")>();
+vi.mock("@thelibrary/core", async (importOriginal) => {
+  const core = await importOriginal<typeof import("@thelibrary/core")>();
   const stub = (async (k: InstanceType<typeof core.KnowledgeBase>) => {
     const scope = { commitPrefix: undefined, touched: new Set<string>(), commits: [] as string[] };
     await k.withRunScope(scope, () =>
@@ -27,7 +27,7 @@ vi.mock("@understory/core", async (importOriginal) => {
   };
 });
 
-const { KnowledgeBase, DreamReviews } = await import("@understory/core");
+const { KnowledgeBase, DreamReviews } = await import("@thelibrary/core");
 const { buildApp } = await import("../src/app.js");
 const { singleMemoryHost } = await import("../src/host.js");
 const { accessFor, mayCallTool, resolveAuthConfig } = await import("../src/access.js");
@@ -68,7 +68,7 @@ async function client(token: string): Promise<Client> {
 const text = (r: unknown) => ((r as { content: { text: string }[] }).content[0]?.text ?? "");
 
 beforeEach(async () => {
-  root = mkdtempSync(path.join(tmpdir(), "understory-propose-"));
+  root = mkdtempSync(path.join(tmpdir(), "thelibrary-propose-"));
   kb = new KnowledgeBase(root, { gitAutocommit: true });
   await kb.ensureGitReady();
   await kb.writeConcept("/stray.md", fm("Stray"), "# Stray\n", "Added stray.");

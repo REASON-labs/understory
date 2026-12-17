@@ -6,7 +6,7 @@
  * other OKF tools simply preserve it.
  */
 export interface ConceptSource {
-  /** What the fact came from: a URL, `trace:<id>` for an understory run, or a bundle path. */
+  /** What the fact came from: a URL, `trace:<id>` for a theLibrary run, or a bundle path. */
   ref: string;
   /** Optional verbatim excerpt that supports the fact. */
   quote?: string;

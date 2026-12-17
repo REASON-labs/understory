@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { KnowledgeBase, clearHotMemory, type KnowledgeBaseOptions } from "@understory/core";
+import { KnowledgeBase, clearHotMemory, type KnowledgeBaseOptions } from "@thelibrary/core";
 
 /**
  * Profiles: several isolated memories hosted by one server.
@@ -41,7 +41,9 @@ export class ProfileError extends Error {
 const REGISTRY_FILE = "profiles.json";
 // Lowercase, no dots or slashes: a name is used verbatim as a directory.
 const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
-const KEY_PREFIX = "usk_";
+// New keys start "tlk_" (theLibrary). Keys made before the rename start "usk_" and
+// still work: a key is matched by its hash, never by its prefix.
+const KEY_PREFIX = "tlk_";
 // A registry change takes milliseconds; a lock older than this was left by a
 // process that died while holding it.
 const LOCK_STALE_MS = 30_000;

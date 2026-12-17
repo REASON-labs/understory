@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import express from "express";
-import type { KnowledgeBase } from "@understory/core";
+import type { KnowledgeBase } from "@thelibrary/core";
 
 // streamChat is the seam: these tests are about the HTTP handler's failure
 // behaviour, not the agent loop, so the agent is always mocked.
 const streamChat = vi.hoisted(() => vi.fn());
-vi.mock("@understory/core", async (importOriginal) => ({
+vi.mock("@thelibrary/core", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   streamChat,
 }));

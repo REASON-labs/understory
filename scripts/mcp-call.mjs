@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Call one MCP tool on a running understory over HTTP, with a bearer key.
+ * Call one MCP tool on a running thelibrary over HTTP, with a bearer key.
  *
  *   node scripts/mcp-call.mjs <mcp-url> <key|-> <tool> ['<json arguments>']
  *

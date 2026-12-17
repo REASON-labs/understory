@@ -1,6 +1,6 @@
 import express, { type Router } from "express";
 import { convertToModelMessages, type UIMessage } from "ai";
-import { streamChat, type KnowledgeBase } from "@understory/core";
+import { streamChat, type KnowledgeBase } from "@thelibrary/core";
 
 interface ChatBody {
   messages: UIMessage[];
@@ -65,7 +65,7 @@ export function chatRouter(kb: KnowledgeBase): Router {
     } catch (err) {
       const message = (err as Error)?.message ?? "chat failed";
       const isConversion = (err as Error)?.name === "AI_MessageConversionError";
-      console.error("[understory] chat setup failed:", message);
+      console.error("[thelibrary] chat setup failed:", message);
       res.status(isConversion ? 400 : 500).json({ error: message });
       return;
     }
@@ -76,7 +76,7 @@ export function chatRouter(kb: KnowledgeBase): Router {
       const response = stream.toUIMessageStreamResponse({
         onError: (error) => {
           const message = (error as Error)?.message ?? "chat stream failed";
-          console.error("[understory] chat stream error:", message);
+          console.error("[thelibrary] chat stream error:", message);
           return message;
         },
       });
@@ -99,7 +99,7 @@ export function chatRouter(kb: KnowledgeBase): Router {
       // Transport-level failure mid-stream (socket reset, aborted request).
       // Status is already sent; all we can do is log and close cleanly so the
       // connection doesn't hang open.
-      console.error("[understory] chat stream aborted:", (err as Error)?.message);
+      console.error("[thelibrary] chat stream aborted:", (err as Error)?.message);
       if (!res.writableEnded) res.end();
     }
   });

@@ -1,7 +1,7 @@
-# understory — LLM-managed knowledge base (OKF spec)
+# theLibrary — LLM-managed knowledge base (OKF spec)
 
 ## What this is
-A personal knowledge base that follows the Open Knowledge Format: plain markdown concepts with YAML frontmatter, cross-linked into a graph and kept healthy by an internal LLM agent. An MCP server and a web UI query and change it. This repository is the REASON-labs fork (`origin`) of `thecodacus/understory` (`upstream`); the README's "What this fork adds" lists the differences.
+A personal knowledge base that follows the Open Knowledge Format: plain markdown concepts with YAML frontmatter, cross-linked into a graph and kept healthy by an internal LLM agent. An MCP server and a web UI query and change it. This repository began as a fork of `thecodacus/understory` and is now maintained on its own as theLibrary; the README's "What this fork adds" lists the differences.
 
 ## Stack
 - **Node.js 20+** (monorepo via pnpm workspaces), **pnpm 10.15**, **TypeScript** everywhere
@@ -20,7 +20,7 @@ A personal knowledge base that follows the Open Knowledge Format: plain markdown
 
 ## Key commands
 - `pnpm install && pnpm -r build` — build all packages (needed before running anything from `scripts/`)
-- `pnpm test` — all tests (CI runs the same); `pnpm --filter @understory/core test` for one package
+- `pnpm test` — all tests (CI runs the same); `pnpm --filter @thelibrary/core test` for one package
 - `pnpm dev` — parallel dev mode
 - `pnpm agent:query "..."` / `pnpm agent:mutate "..."` — smoke entries
 - `node scripts/rollout-test.mjs <bundle>` — end-to-end on a temp COPY of a bundle, real model (`LLM_*` env)
@@ -51,4 +51,4 @@ How changes land here. Keep to these; they exist because a deep stack of PRs and
 5. **Never run destructive tools on the live bundle.** `memory_forget`, bulk updates and migrations are rehearsed on a copy first. Tools that delete default to a dry run.
 6. **PRs state limits honestly.** What it does not cover, what is heuristic, what depends on model behaviour.
 7. **Deploy at checkpoints, with a way back.** Back up the bundle, record the previous commit, then `git pull && docker compose up -d --build`. The bundle's own git history is the undo for content; the previous image commit is the undo for code.
-8. **Sync with upstream about monthly** (`git fetch upstream`), as its own PR with nothing else in it; resolve conflicts by keeping both sides' behaviour and re-running the full suite.
+8. **No upstream merges.** theLibrary no longer merges from `thecodacus/understory`. If an upstream fix is worth having, rebuild it here as its own PR with nothing else in it, and re-run the full suite. Nothing is posted upstream (PRs, issues, comments) without Jay's yes.

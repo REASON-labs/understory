@@ -24,7 +24,7 @@ if (fs.existsSync(dir) && fs.readdirSync(dir).length > 0) {
   process.exit(2);
 }
 // A bundle created inside a git repository would autocommit into THAT repository
-// (this once put ten test commits into the understory repo itself).
+// (this once put ten test commits into the thelibrary repo itself).
 for (let d = path.dirname(path.resolve(dir)); ; d = path.dirname(d)) {
   if (fs.existsSync(path.join(d, ".git"))) {
     console.error(`Refusing: ${path.resolve(dir)} is inside the git repository at ${d}. Pick a directory outside any repository (for example under ~/ustory-test).`);

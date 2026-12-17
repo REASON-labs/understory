@@ -5,7 +5,7 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import express from "express";
-import { KnowledgeBase, runDream } from "@understory/core";
+import { KnowledgeBase, runDream } from "@thelibrary/core";
 import { dreamRouter } from "../src/api/dream.js";
 
 /**
@@ -31,7 +31,7 @@ async function makeReview(): Promise<string> {
 }
 
 beforeEach(async () => {
-  root = mkdtempSync(path.join(tmpdir(), "understory-review-api-"));
+  root = mkdtempSync(path.join(tmpdir(), "thelibrary-review-api-"));
   kb = new KnowledgeBase(root, { gitAutocommit: true });
   await kb.ensureGitReady();
   await kb.writeConcept("/stray.md", fm("Stray"), "# Stray\n", "Added stray.");

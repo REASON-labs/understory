@@ -22,7 +22,7 @@ async function exists(rel: string): Promise<boolean> {
 }
 
 beforeEach(() => {
-  root = mkdtempSync(path.join(tmpdir(), "understory-tx-"));
+  root = mkdtempSync(path.join(tmpdir(), "thelibrary-tx-"));
   kb = new KnowledgeBase(root);
 });
 

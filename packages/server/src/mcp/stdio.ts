@@ -7,7 +7,7 @@
  *     -- node <repo>/packages/server/dist/mcp/stdio.js
  */
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { KnowledgeBase, resolveFallbackConfig, resolveLlmTimeout, resolveMaxSteps, resolveModelConfig, resolveMutationDeadline } from "@understory/core";
+import { KnowledgeBase, resolveFallbackConfig, resolveLlmTimeout, resolveMaxSteps, resolveModelConfig, resolveMutationDeadline } from "@thelibrary/core";
 import { buildMcpServer } from "./server.js";
 
 const bundleRoot = process.env.BUNDLE_ROOT;
@@ -22,30 +22,30 @@ if (!bundleRoot) {
 try {
   const primaryConfig = resolveModelConfig();
   console.error(
-    `[understory] model: ${primaryConfig.format}:${primaryConfig.model || "auto"} @ ${primaryConfig.baseURL}`
+    `[thelibrary] model: ${primaryConfig.format}:${primaryConfig.model || "auto"} @ ${primaryConfig.baseURL}`
   );
   const fallbackConfig = resolveFallbackConfig();
   if (fallbackConfig) {
     console.error(
-      `[understory] fallback: ${fallbackConfig.format}:${fallbackConfig.model || "auto"} @ ${fallbackConfig.baseURL}`
+      `[thelibrary] fallback: ${fallbackConfig.format}:${fallbackConfig.model || "auto"} @ ${fallbackConfig.baseURL}`
     );
   }
 } catch (err) {
-  console.error(`[understory] LLM configuration error: ${(err as Error).message}`);
-  console.error("[understory] Set LLM_API_BASE_URL + LLM_API_KEY + LLM_API_FORMAT + LLM_MODEL.");
+  console.error(`[thelibrary] LLM configuration error: ${(err as Error).message}`);
+  console.error("[thelibrary] Set LLM_API_BASE_URL + LLM_API_KEY + LLM_API_FORMAT + LLM_MODEL.");
   process.exit(1);
 }
 
 const llmTimeout = resolveLlmTimeout();
-if (llmTimeout.warning) console.error(`[understory] ${llmTimeout.warning}`);
-console.error(`[understory] llm timeout: ${process.env.LLM_TIMEOUT && llmTimeout.ms != null ? process.env.LLM_TIMEOUT.trim() : "none"}`);
+if (llmTimeout.warning) console.error(`[thelibrary] ${llmTimeout.warning}`);
+console.error(`[thelibrary] llm timeout: ${process.env.LLM_TIMEOUT && llmTimeout.ms != null ? process.env.LLM_TIMEOUT.trim() : "none"}`);
 
 const maxSteps = resolveMaxSteps();
-if (maxSteps.warning) console.error(`[understory] ${maxSteps.warning}`);
-console.error(`[understory] agent max steps: ${maxSteps.steps}`);
+if (maxSteps.warning) console.error(`[thelibrary] ${maxSteps.warning}`);
+console.error(`[thelibrary] agent max steps: ${maxSteps.steps}`);
 const mutationDeadline = resolveMutationDeadline();
-if (mutationDeadline.warning) console.error(`[understory] ${mutationDeadline.warning}`);
-console.error(`[understory] mutation deadline: ${mutationDeadline.ms ? `${Math.round(mutationDeadline.ms / 1000)}s (write-only from 65%, no tools from 90%)` : "none"}`);
+if (mutationDeadline.warning) console.error(`[thelibrary] ${mutationDeadline.warning}`);
+console.error(`[thelibrary] mutation deadline: ${mutationDeadline.ms ? `${Math.round(mutationDeadline.ms / 1000)}s (write-only from 65%, no tools from 90%)` : "none"}`);
 
 const kb = new KnowledgeBase(bundleRoot, {
   gitAutocommit: process.env.GIT_AUTOCOMMIT !== "false",
@@ -55,16 +55,16 @@ const kb = new KnowledgeBase(bundleRoot, {
 if (process.env.GIT_AUTOCOMMIT !== "false") {
   const gitReady = await kb.ensureGitReady();
   // stderr: stdout is the MCP protocol stream on this transport.
-  if (gitReady.ok && gitReady.note) console.error(`[understory] WARNING: ${gitReady.note}`);
+  if (gitReady.ok && gitReady.note) console.error(`[thelibrary] WARNING: ${gitReady.note}`);
   if (!gitReady.ok) {
-    console.error(`[understory] git autocommit is on (the default; set GIT_AUTOCOMMIT=false to disable) but cannot work: ${gitReady.reason}`);
+    console.error(`[thelibrary] git autocommit is on (the default; set GIT_AUTOCOMMIT=false to disable) but cannot work: ${gitReady.reason}`);
     process.exit(1);
   }
   // stderr: stdout is the MCP protocol stream on this transport.
-  console.error("[understory] git autocommit: enabled (bundle history is being recorded)");
+  console.error("[thelibrary] git autocommit: enabled (bundle history is being recorded)");
 }
 
 const server = await buildMcpServer(kb);
 await server.connect(new StdioServerTransport());
 // stdio transport keeps the process alive; logs must go to stderr only.
-console.error(`[understory] serving bundle ${bundleRoot} over stdio`);
+console.error(`[thelibrary] serving bundle ${bundleRoot} over stdio`);

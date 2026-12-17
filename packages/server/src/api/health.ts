@@ -1,5 +1,5 @@
 import express, { type Router } from "express";
-import { resolveFallbackConfig, resolveModelConfig, type KnowledgeBase } from "@understory/core";
+import { resolveFallbackConfig, resolveModelConfig, type KnowledgeBase } from "@thelibrary/core";
 
 export interface HealthReport {
   status: "ok" | "degraded";

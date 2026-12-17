@@ -5,7 +5,7 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { execFileSync } from "node:child_process";
-import { KnowledgeBase } from "@understory/core";
+import { KnowledgeBase } from "@thelibrary/core";
 import { buildApp } from "../src/app.js";
 import { singleMemoryHost } from "../src/host.js";
 import { checkFilePath, hashOf } from "../src/api/files.js";

@@ -3,7 +3,7 @@ import { normalizeHistory, type Supersession } from "../okf/history.js";
 import { normalizeSources, type ConceptSource } from "../okf/sources.js";
 import { TraceStore, type QueryTrace } from "./trace.js";
 
-/** A source plus, when it points at an understory run, what that run was. */
+/** A source plus, when it points at a theLibrary run, what that run was. */
 export interface ExplainedSource extends ConceptSource {
   /** Present for `trace:<id>` refs whose trace file still exists. */
   run?: { kind: QueryTrace["kind"]; input: string; outcome: string; startedAt: string };
