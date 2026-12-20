@@ -11,7 +11,7 @@ import path from "node:path";
  */
 const { KnowledgeBase } = await import("../src/okf/index.js");
 const { runDream } = await import("../src/agent/dream.js");
-const { DreamReviews, PROPOSAL_TITLE_PREFIX, runInDreamWorktree, storedInstruction, proposalBody, INSTRUCTION_CAP } =
+const { DreamReviews, PROPOSAL_TITLE_PREFIX, runInDreamWorktree, storedInstruction, proposalBody, INSTRUCTION_CAP, LEGACY_MAY_BE_CUT } =
   await import("../src/agent/dream-review.js");
 const { proposeMutation } = await import("../src/agent/propose.js");
 
@@ -132,7 +132,7 @@ describe("proposals and dreams", () => {
 });
 
 describe("stored instruction", () => {
-  it("keeps the whole instruction, up to a 20000-char cap with a marker when cut", () => {
+  it("keeps the exact instruction, up to a 20000-char cap with a marker when cut", () => {
     const long = "x".repeat(5000);
     expect(storedInstruction(proposalBody("Did it.", long))).toEqual({ ok: true, instruction: long });
     const huge = "y".repeat(INSTRUCTION_CAP + 5);
@@ -141,9 +141,16 @@ describe("stored instruction", () => {
     expect(storedInstruction(body)).toEqual({ ok: false, reason: "truncated" });
   });
 
-  it("reads bodies written before redo, treating one at the old 2000-char cap as possibly cut", () => {
+  it("reads the exact copy, so a summary quoting the heading cannot leak in", () => {
+    const body = proposalBody("Summary.\n\nInstruction:\nnot this", "add billing\n\n\nwith  \ntrailing spaces  ");
+    expect(storedInstruction(body)).toEqual({ ok: true, instruction: "add billing\n\n\nwith  \ntrailing spaces" });
+  });
+
+  it("reads bodies written before redo, refusing any long enough to have been cut", () => {
     expect(storedInstruction("Did it.\n\nInstruction:\nadd billing")).toEqual({ ok: true, instruction: "add billing" });
     expect(storedInstruction(`Did it.\n\nInstruction:\n${"z".repeat(2000)}`)).toEqual({ ok: false, reason: "truncated" });
+    expect(storedInstruction(`Did it.\n\nInstruction:\n${"z".repeat(LEGACY_MAY_BE_CUT)}`)).toEqual({ ok: false, reason: "truncated" });
+    expect(storedInstruction(`Did it.\n\nInstruction:\n${"z".repeat(LEGACY_MAY_BE_CUT - 1)}`)).toMatchObject({ ok: true });
     expect(storedInstruction("Did it.")).toEqual({ ok: false, reason: "missing" });
     // An empty summary: git drops the leading blank lines.
     expect(storedInstruction("Instruction:\nadd billing")).toEqual({ ok: true, instruction: "add billing" });
@@ -152,19 +159,26 @@ describe("stored instruction", () => {
 
 describe("redo a proposal on current notes", () => {
   /** A proposer bound to this memory: proposeMutation with a stub run, recording what it was asked. */
-  function proposer(runner: never) {
+  function proposer(runner: never, during?: () => Promise<void>) {
     const asked: string[] = [];
-    /** The review branches that existed when the re-run started. */
-    const before: string[][] = [];
-    const fn = async (instruction: string) => {
+    const fn = async (instruction: string, redoOf: string) => {
       asked.push(instruction);
-      before.push(branches());
-      return proposeMutation(kb, instruction, {}, runner);
+      await during?.();
+      return proposeMutation(kb, instruction, { redoOf }, runner);
     };
-    return { asked, before, fn };
+    return { asked, fn };
   }
 
-  it("runs the stored instruction as a new proposal, then rejects the old one", async () => {
+  /** A review commit in the format used before redo (no tail), as an old proposal would have. */
+  const legacy = async (body: string) =>
+    (
+      await runInDreamWorktree(kb, async (w) => {
+        await w.writeConcept("/legacy.md", fm("Legacy"), "# Legacy\n", "Added legacy.");
+        return { keep: true, title: `${PROPOSAL_TITLE_PREFIX} 1 concept(s): legacy`, body };
+      })
+    ).branch!.slice("dream/".length);
+
+  it("runs the stored instruction as a new proposal marked as its redo, and keeps the old one for a human to reject", async () => {
     const long = `add billing ${"detail ".repeat(600)}`.trim(); // past the old 2000-char cap
     const old = (await proposeMutation(kb, long, {}, writes("/billing.md"))).review!.id;
     const p = proposer(writes("/billing.md", "Added billing again."));
@@ -173,28 +187,56 @@ describe("redo a proposal on current notes", () => {
 
     if (!result.ok) throw new Error(JSON.stringify(result));
     expect(p.asked).toEqual([long]);
-    expect(p.before).toEqual([[`dream/${old}`]]); // the old review still existed while the new one was made
-    expect(result.replaced).toBe(old);
+    expect(result.redoOf).toBe(old);
     expect(result.id).not.toBe(old);
     const listed = await new DreamReviews(kb).list();
-    expect(listed.map((r) => r.id)).toEqual([result.id]);
-    expect(listed[0].kind).toBe("proposal");
+    const fresh = listed.find((r) => r.id === result.id)!;
+    const stale = listed.find((r) => r.id === old)!;
+    expect(fresh).toMatchObject({ kind: "proposal", redoOf: old });
+    expect(fresh.summary).toMatch(new RegExp(`^Redo of proposal ${old} on current notes\\.`));
+    expect(fresh.summary).not.toContain("Instruction-Base64");
+    expect(stale.replacedBy).toBe(result.id);
     // Nothing applied: the new review waits for a human like any proposal.
     expect(await exists("billing.md")).toBe(false);
+    // A second redo of the old one is refused: it already has one pending.
+    expect(await new DreamReviews(kb).redo(old, p.fn)).toMatchObject({ ok: false, reason: "already_redone" });
+    expect(p.asked).toHaveLength(1);
   });
 
-  it("reads a markdown instruction back through git with its # lines intact", async () => {
+  it("carries a markdown instruction exactly, # lines, blank-line runs and trailing spaces included", async () => {
     const md = "# Billing\n\nRuns on the 1st.  \n\n\n\n## Notes\n#hashtag line\n- item";
     const old = (await proposeMutation(kb, md, {}, writes("/billing.md"))).review!.id;
     const p = proposer(writes("/billing.md"));
 
-    const result = await new DreamReviews(kb).redo(old, p.fn);
+    expect((await new DreamReviews(kb).redo(old, p.fn)).ok).toBe(true);
+    expect(p.asked).toEqual([md]);
+  });
 
-    expect(result.ok).toBe(true);
-    // git trims trailing spaces and runs of blank lines in commit messages; the words and # lines survive.
-    expect(p.asked[0]).toContain("# Billing");
-    expect(p.asked[0]).toContain("## Notes\n#hashtag line\n- item");
-    expect(p.asked[0].replace(/\s+/g, " ")).toBe(md.replace(/\s+/g, " "));
+  it("refuses to accept a proposal while its redo is running", async () => {
+    const old = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    let during: unknown;
+    const p = proposer(writes("/billing.md"), async () => {
+      during = await new DreamReviews(kb).accept(old);
+    });
+
+    await new DreamReviews(kb).redo(old, p.fn);
+
+    expect(during).toMatchObject({ ok: false, reason: "busy" });
+    expect(await exists("billing.md")).toBe(false);
+  });
+
+  it("Merge all skips a proposal that a pending redo replaces", async () => {
+    const old = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    const redone = await new DreamReviews(kb).redo(old, proposer(writes("/billing.md")).fn);
+    if (!redone.ok) throw new Error(JSON.stringify(redone));
+
+    const result = await new DreamReviews(kb).acceptAll([old, redone.id]);
+
+    expect(result.results).toMatchObject([
+      { id: old, status: "skipped", message: expect.stringContaining(`replaced by ${redone.id}`) },
+      { id: redone.id, status: "accepted" },
+    ]);
+    expect(await exists("billing.md")).toBe(true);
   });
 
   it("keeps the old review when the re-run fails or changes nothing", async () => {
@@ -223,14 +265,23 @@ describe("redo a proposal on current notes", () => {
     expect(branches()).toEqual([`dream/${id}`]);
   });
 
+  it("refuses a legacy proposal cut at 2000 chars even when git's whitespace cleanup made it read back shorter", async () => {
+    // Markdown hard breaks: every line ends in two spaces, which git strips from commit messages.
+    const original = "word word word  \n".repeat(300); // 5100 chars
+    const id = await legacy(`Added legacy.\n\nInstruction:\n${original.trim().slice(0, 2000)}`);
+    const body = execFileSync("git", ["-C", root, "log", "-1", "--format=%b", `dream/${id}`], { encoding: "utf8" });
+    const readBack = body.slice(body.indexOf("Instruction:\n") + "Instruction:\n".length).trim();
+    expect(readBack.length).toBeLessThan(1990); // what slipped past the old check
+    expect(readBack.length).toBeGreaterThanOrEqual(LEGACY_MAY_BE_CUT);
+    const p = proposer(writes("/x.md"));
+
+    expect(await new DreamReviews(kb).redo(id, p.fn)).toMatchObject({ ok: false, reason: "truncated" });
+    expect(p.asked).toEqual([]);
+  });
+
   it("refuses a proposal whose stored instruction may be cut, or is missing", async () => {
-    const keep = (body: string) =>
-      runInDreamWorktree(kb, async (w) => {
-        await w.writeConcept("/legacy.md", fm("Legacy"), "# Legacy\n", "Added legacy.");
-        return { keep: true, title: `${PROPOSAL_TITLE_PREFIX} 1 concept(s): legacy`, body };
-      });
-    const cut = (await keep(`Added legacy.\n\nInstruction:\n${"q".repeat(2000)}`)).branch!.slice("dream/".length);
-    const none = (await keep("Added legacy.")).branch!.slice("dream/".length);
+    const cut = await legacy(`Added legacy.\n\nInstruction:\n${"q".repeat(2000)}`);
+    const none = await legacy("Added legacy.");
     const tooLong = (await proposeMutation(kb, "w".repeat(INSTRUCTION_CAP + 1), {}, writes("/w.md"))).review!.id;
     const p = proposer(writes("/x.md"));
     const reviews = new DreamReviews(kb);
@@ -241,5 +292,12 @@ describe("redo a proposal on current notes", () => {
     expect(await reviews.redo("20990101-000000", p.fn)).toEqual({ ok: false, reason: "not_found" });
     expect(p.asked).toEqual([]);
     expect(branches()).toHaveLength(3);
+  });
+
+  it("runs a short legacy proposal's instruction", async () => {
+    const id = await legacy("Added legacy.\n\nInstruction:\nadd legacy");
+    const p = proposer(writes("/legacy2.md"));
+    expect(await new DreamReviews(kb).redo(id, p.fn)).toMatchObject({ ok: true, redoOf: id });
+    expect(p.asked).toEqual(["add legacy"]);
   });
 });

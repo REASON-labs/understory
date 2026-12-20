@@ -345,14 +345,14 @@ describe("accept all", () => {
     // A backlog edit lands live on the same lines after the proposals were cut.
     await kb.writeConcept("/shared.md", fm("Shared"), "# Shared\n\nuser version\n", "User edited shared.");
 
-    const result = await new DreamReviews(kb).acceptAll();
+    const result = await new DreamReviews(kb).acceptAll([clean2, clashing, clean]);
 
     expect(result.results.map((r) => [r.id, r.status])).toEqual([
       [clean, "accepted"],
       [clashing, "conflict"],
       [clean2, "accepted"],
     ]);
-    expect(result).toMatchObject({ accepted: 2, conflicts: 1, forgotten: 0, errors: 0 });
+    expect(result).toMatchObject({ accepted: 2, conflicts: 1, forgotten: 0, skipped: 0, errors: 0 });
     expect(result.results[1]).toMatchObject({ kind: "proposal", conflicts: ["/shared.md"] });
     expect(await exists("a.md")).toBe(true);
     expect(await exists("b.md")).toBe(true);
@@ -367,7 +367,7 @@ describe("accept all", () => {
     const older = await propose("/shared.md", "# Shared\n\nfirst\n");
     const newer = await propose("/shared.md", "# Shared\n\nsecond\n");
 
-    const result = await new DreamReviews(kb).acceptAll();
+    const result = await new DreamReviews(kb).acceptAll([newer, older]);
 
     expect(result.results.map((r) => [r.id, r.status])).toEqual([
       [older, "accepted"],
@@ -385,7 +385,7 @@ describe("accept all", () => {
       return original.call(this, id);
     });
     try {
-      const result = await new DreamReviews(kb).acceptAll();
+      const result = await new DreamReviews(kb).acceptAll([first, second]);
       expect(result.results).toMatchObject([
         { id: first, status: "error", message: "disk full" },
         { id: second, status: "accepted" },
@@ -397,7 +397,19 @@ describe("accept all", () => {
     expect((await new DreamReviews(kb).list()).map((r) => r.id)).toEqual([first]);
   }, 60_000);
 
-  it("returns an empty batch when nothing is pending", async () => {
-    expect(await new DreamReviews(kb).acceptAll()).toEqual({ results: [], accepted: 0, conflicts: 0, forgotten: 0, errors: 0 });
-  });
+  it("merges only the ids it is given; ids no longer pending are skipped", async () => {
+    const seen = await propose("/a.md", "# A\n");
+    const unseen = await propose("/b.md", "# B\n");
+
+    const result = await new DreamReviews(kb).acceptAll([seen, "20990101-000000", seen]);
+
+    expect(result.results).toMatchObject([
+      { id: seen, status: "accepted" },
+      { id: "20990101-000000", status: "skipped", message: "no longer pending" },
+    ]);
+    expect(result).toMatchObject({ accepted: 1, skipped: 1 });
+    expect(await exists("a.md")).toBe(true);
+    expect(await exists("b.md")).toBe(false);
+    expect((await new DreamReviews(kb).list()).map((r) => r.id)).toEqual([unseen]);
+  }, 60_000);
 });

@@ -99,6 +99,10 @@ export interface DreamReview {
   filesChanged: string[];
   base: string;
   liveCommitsSince: number;
+  /** A proposal made by Redo: the id of the proposal it redoes. */
+  redoOf?: string;
+  /** A pending proposal that redoes this one: check that one, then reject this. */
+  replacedBy?: string;
 }
 
 /** The parts of /api/dream/status the UI uses. */
@@ -142,22 +146,25 @@ export type AcceptResult =
   | { ok: false; reason: "not_found" }
   | { ok: false; reason: "conflict"; conflicts: string[] }
   | { ok: false; reason: "forgotten"; files: string[]; message: string }
+  /** A redo of this proposal is running. */
+  | { ok: false; reason: "busy"; message: string }
   | { ok: false; reason: "error"; message: string };
 
 /** One review's outcome in Merge all. */
-export type AcceptAllItem = { id: string; kind: "dream" | "proposal"; title: string } & (
+export type AcceptAllItem = { id: string; kind?: "dream" | "proposal"; title?: string } & (
   | { status: "accepted"; commit: string; filesChanged: string[] }
+  | { status: "skipped"; message: string }
   | { status: "conflict"; conflicts: string[] }
   | { status: "forgotten"; files: string[]; message: string }
   | { status: "error"; message: string }
 );
 
 export type AcceptAllResult =
-  | { ok: true; results: AcceptAllItem[]; accepted: number; conflicts: number; forgotten: number; errors: number }
+  | { ok: true; results: AcceptAllItem[]; accepted: number; conflicts: number; forgotten: number; skipped: number; errors: number }
   | { ok?: false; reason?: string; message?: string; error?: string };
 
 export type RedoResult =
-  | { ok: true; id: string; branch: string; replaced: string }
+  | { ok: true; id: string; branch: string; redoOf: string }
   | { ok: false; reason: "not_found" }
   | { ok: false; reason: string; message: string };
 
@@ -246,11 +253,13 @@ function approvalToken(): string {
  * is held for this tab. If the server answers that approving needs the
  * approval token, ask for it once and retry.
  */
-async function approvalPost<T>(url: string): Promise<T> {
+async function approvalPost<T>(url: string, body?: unknown): Promise<T> {
+  const json: Record<string, string> = body === undefined ? {} : { "Content-Type": "application/json" };
   const send = (token: string) =>
     fetch(apiUrl(url), {
       method: "POST",
-      headers: token ? { Authorization: `Bearer ${token}` } : authHeaders(),
+      headers: { ...json, ...(token ? { Authorization: `Bearer ${token}` } : authHeaders()) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   let res = await send(approvalToken());
   if (res.status === 401 && approvalToken()) {
@@ -303,7 +312,8 @@ export const api = {
   acceptReview: (id: string) => approvalPost<AcceptResult>(`/api/dream/reviews/${encodeURIComponent(id)}/accept`),
   rejectReview: (id: string) =>
     approvalPost<{ ok: true; rejected: string } | { error: string }>(`/api/dream/reviews/${encodeURIComponent(id)}/reject`),
-  acceptAllReviews: () => approvalPost<AcceptAllResult>("/api/dream/reviews/accept-all"),
+  /** Merge all: only the ids the user was shown. */
+  acceptAllReviews: (ids: string[]) => approvalPost<AcceptAllResult>("/api/dream/reviews/accept-all", { ids }),
   redoReview: (id: string) => approvalPost<RedoResult>(`/api/dream/reviews/${encodeURIComponent(id)}/redo`),
   undoDream: (commit: string) => approvalPost<UndoResult>(`/api/dream/undo/${encodeURIComponent(commit)}`),
   dreamNow: () => post<{ started: true } | { error: string }>("/api/dream/run"),

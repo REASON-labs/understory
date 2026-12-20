@@ -33,14 +33,17 @@ export function ReviewsView({
   const batchConflicts = new Map(
     (batch ?? []).flatMap((b) => (b.status === "conflict" && pendingIds.has(b.id) ? [[b.id, b.conflicts] as const] : []))
   );
-  const redoable = status.reviews.filter((r) => r.kind === "proposal" && batchConflicts.has(r.id));
+  const redoable = status.reviews.filter((r) => r.kind === "proposal" && !r.replacedBy && batchConflicts.has(r.id));
 
   const mergeAll = async () => {
-    const n = status.reviews.length;
+    // Only what is on screen: a review that arrives after this is not merged unseen.
+    const ids = status.reviews.map((r) => r.id);
+    const replaced = status.reviews.filter((r) => r.replacedBy).length;
     if (
       !window.confirm(
-        `Merge all ${n} pending review(s) into your live memory, oldest first? ` +
-          "Each is merged as Accept would; any that clash with your current notes are left as they are."
+        `Merge all ${ids.length} pending review(s) shown here into your live memory, oldest first? ` +
+          "Each is merged as Accept would; any that clash with your current notes are left as they are." +
+          (replaced > 0 ? ` ${replaced} replaced by a redo will be skipped.` : "")
       )
     )
       return;
@@ -48,7 +51,7 @@ export function ReviewsView({
     setBatchError(null);
     setRedoAll(null);
     try {
-      const result = await api.acceptAllReviews();
+      const result = await api.acceptAllReviews(ids);
       if (result.ok) {
         setBatch(result.results);
         if (result.accepted > 0) onMemoryChanged();
@@ -68,7 +71,7 @@ export function ReviewsView({
     if (
       !window.confirm(
         `Redo ${ids.length} conflicting proposal(s) on your current notes? Each runs the agent again (one at a time), ` +
-          "and each lands as a new review for you to accept; nothing is applied directly."
+          "and each lands as a new review for you to accept; nothing is applied directly. The old ones stay until you reject them."
       )
     )
       return;
@@ -159,6 +162,7 @@ function BatchSummary({
   const errors = batch.filter(
     (b): b is Extract<AcceptAllItem, { status: "error" | "forgotten" }> => b.status === "error" || b.status === "forgotten"
   );
+  const skipped = batch.filter((b): b is Extract<AcceptAllItem, { status: "skipped" }> => b.status === "skipped");
   return (
     <div className="mt-4 rounded-lg border border-zinc-800 bg-zinc-900/60 p-3 text-sm text-zinc-300">
       <div className="flex items-start gap-3">
@@ -170,6 +174,7 @@ function BatchSummary({
               , <span className="text-amber-300">{dreams} dream(s) clash</span>: reject them; the next dream runs against your current notes
             </>
           )}
+          {skipped.length > 0 && <>, {skipped.length} skipped</>}
           {errors.length > 0 && <>, <span className="text-red-300">{errors.length} error(s)</span></>}.
           {batch.length === 0 && " Nothing was pending."}
         </p>
@@ -194,11 +199,21 @@ function BatchSummary({
           ))}
         </ul>
       )}
+      {skipped.length > 0 && (
+        <ul className="mt-2 list-inside list-disc text-xs text-zinc-400">
+          {skipped.map((e) => (
+            <li key={e.id}>
+              <span className="font-mono">{e.id}</span>: {e.message}
+            </li>
+          ))}
+        </ul>
+      )}
       {redoAll && (
         <div className="mt-2 text-xs text-zinc-400">
           {redoAll.running
             ? `Redoing ${redoAll.done + 1} of ${redoAll.total}… each is a full agent run.`
-            : `Redid ${redoAll.total - redoAll.failed.length} of ${redoAll.total}; the new proposals wait below for you to accept.`}
+            : `Redid ${redoAll.total - redoAll.failed.length} of ${redoAll.total}; the new proposals wait below for you to accept. ` +
+              "Each old one is marked as replaced: reject it once you have checked its new one."}
           {redoAll.failed.length > 0 && (
             <ul className="mt-1 list-inside list-disc text-red-200">
               {redoAll.failed.map((f) => (
@@ -311,7 +326,7 @@ function ReviewCard({
   const redo = async () => {
     if (
       !window.confirm(
-        "Run this proposal's instruction again on your current notes? It lands as a new proposal for you to accept, and this one is then discarded. Nothing is applied directly."
+        "Run this proposal's instruction again on your current notes? It lands as a new proposal for you to accept; this one stays until you reject it. Nothing is applied directly."
       )
     )
       return;
@@ -355,8 +370,7 @@ function ReviewCard({
     }
   };
 
-  // A proposal body ends with an "Instruction-End: ..." bookkeeping line (for redo); not worth showing.
-  const [summary, signals] = splitSignals(review.summary.replace(/\n*Instruction-End: .*\s*$/, ""));
+  const [summary, signals] = splitSignals(review.summary);
 
   return (
     <div className="rounded-xl border border-zinc-800 bg-zinc-900/60">
@@ -375,9 +389,9 @@ function ReviewCard({
               {review.title.replace(/^dream: (review|proposal): /, "")}
             </div>
           </div>
-          {outcome?.kind !== "accepted" && outcome?.kind !== "redone" && (
+          {outcome?.kind !== "accepted" && (
             <div className="flex shrink-0 gap-2">
-              {review.kind === "proposal" && outcome?.kind === "error" && outcome.conflict && (
+              {review.kind === "proposal" && !review.replacedBy && outcome?.kind === "error" && outcome.conflict && (
                 <button
                   onClick={redo}
                   disabled={busy}
@@ -439,8 +453,19 @@ function ReviewCard({
         )}
         {outcome?.kind === "redone" && (
           <div className="mt-3 rounded-lg border border-amber-800 bg-amber-950/40 p-3 text-sm text-amber-200">
-            Redone: a new proposal (<span className="font-mono">{outcome.id}</span>) waits for you to accept it; this one was discarded.
+            Redone: a new proposal (<span className="font-mono">{outcome.id}</span>) waits for you to accept it. Check it, then
+            Reject this one.
           </div>
+        )}
+        {review.replacedBy && outcome?.kind !== "redone" && (
+          <p className="mt-2 text-xs text-amber-300/80">
+            Replaced by <span className="font-mono">{review.replacedBy}</span>: check the new one, then Reject this.
+          </p>
+        )}
+        {review.redoOf && (
+          <p className="mt-2 text-xs text-zinc-500">
+            Redo of <span className="font-mono">{review.redoOf}</span> on your current notes.
+          </p>
         )}
         {outcome?.kind === "error" && (
           <div className="mt-3 rounded-lg border border-red-900 bg-red-950/40 p-3 text-sm text-red-200">

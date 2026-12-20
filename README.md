@@ -560,23 +560,34 @@ curl -X POST localhost:3800/api/dream/reviews/<id>/redo     # redo a proposal on
   **same concept**, accept is refused with `409` and the conflicting paths;
   nothing is merged and the review stays, so reject it or resolve it by hand.
 - Accept returns a `revertCommand` (`git revert -m 1 ...`) that undoes it.
-- **Merge all** (button in the Reviews header, or `accept-all`) accepts every
-  pending review oldest first, each exactly as Accept would. One that clashes
-  with your notes is left untouched and listed; the rest still merge. The
-  answer lists each review as `accepted`, `conflict`, `forgotten` or `error`.
-  It merges what is pending when the request arrives, and a later review can
-  clash with an earlier one merged in the same batch.
+- **Merge all** (button in the Reviews header, or `accept-all` with
+  `{"ids": [...]}`) accepts the reviews named, oldest first, each exactly as
+  Accept would. The web UI sends the ids it is showing, so a review that
+  arrives meanwhile is never merged unseen; a missing or empty `ids` is `400`.
+  One that clashes with your notes is left untouched and listed; the rest still
+  merge. Each id comes back as `accepted`, `conflict`, `forgotten`, `skipped`
+  (no longer pending, replaced by a pending redo, or being redone) or `error`.
+  A later review can clash with an earlier one merged in the same batch.
 - **Redo on current notes** (on a conflicting proposal, and **Redo all
   conflicting** after Merge all, or `redo`) runs the proposal's stored
   instruction again through the propose path, against the memory as it is now.
-  The result is a new proposal for you to accept; only once it exists is the
-  old one discarded. A failed re-run, or one that changes nothing, keeps the
-  old one. It waits for the whole agent run (one model run per proposal) and
-  answers `409` for a dream (reject it; the next dream runs against your
-  current notes), for a proposal with no stored instruction, and for one whose
-  stored instruction may be cut: proposals made before this feature kept only
-  the first 2000 characters, so one at that length is refused. New proposals
-  store up to 20000 characters and mark a cut. Redo never writes a note itself.
+  The result is a new proposal (its summary starts `Redo of proposal <id>`,
+  and it lists `redoOf`) for you to accept. The old one is not removed: it
+  stays pending, marked `replacedBy` (in the web UI "Replaced by …: check the
+  new one, then Reject this"), and Merge all skips it. A proposal with a
+  pending redo cannot be redone again, and cannot be accepted while its redo is
+  running (`busy`). Redo answers `409` for a dream (reject it; the next dream
+  runs against your current notes), for a proposal with no stored instruction,
+  and for one whose stored instruction may be cut: proposals made before this
+  feature kept only the first 2000 characters, and git's whitespace cleanup
+  can make a cut one read back much shorter, so any of those at 1500
+  characters or more is refused (re-send it by hand). New proposals store the
+  exact instruction (base64, up to 20000 characters, a cut is marked) besides
+  the readable copy. Redo never writes a note itself.
+- Known limits: a redo request waits for the whole agent run (one model run
+  per proposal; closing the browser does not stop it), and review summaries
+  now carry the readable instruction copy, up to 20000 characters, in
+  `/api/dream/status` and on every card.
 - Merge all and Redo are approval routes, like Accept.
 - The dream's trace is kept in the live `.traces/` either way.
 - Pending reviews also show under `reviews` in `/api/dream/status`, and the

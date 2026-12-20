@@ -63,6 +63,10 @@ export interface DreamReview {
   base: string;
   /** Commits made to the live bundle since then; nonzero means accept will merge. */
   liveCommitsSince: number;
+  /** A proposal made by redo: the id of the proposal it redoes (which may still be pending). */
+  redoOf?: string;
+  /** Set by list(): a pending proposal that redoes this one. Check that one, then reject this. */
+  replacedBy?: string;
 }
 
 export type AcceptResult =
@@ -76,6 +80,8 @@ export type AcceptResult =
    * a forgotten URL/path). Nothing was merged and the review is kept.
    */
   | { ok: false; reason: "forgotten"; files: string[]; message: string }
+  /** A redo of this proposal is running; nothing was merged. Try again once it finishes. */
+  | { ok: false; reason: "busy"; message: string }
   | { ok: false; reason: "error"; message: string };
 
 export type UndoResult =
@@ -99,23 +105,47 @@ export type UndoResult =
 export const INSTRUCTION_CAP = 20_000;
 export const LEGACY_INSTRUCTION_CAP = 2000;
 
-/** Last line of a proposal body written since redo: says whether the instruction above it is whole. */
-const INSTRUCTION_END = "Instruction-End:";
+/**
+ * The machine-read tail of a proposal body written since redo, after the
+ * readable copy of the instruction:
+ *
+ *     Redo-Of: <id>                 (only on a proposal made by redo)
+ *     Instruction-Base64: <exact instruction, base64>
+ *     Instruction-End: complete | cut, kept N of M chars
+ *
+ * Anchored at the end of the body, so neither the summary nor the readable
+ * copy can be mistaken for it, and base64 is untouched by the whitespace
+ * cleanup git applies to commit messages.
+ */
+const TAIL = /\n\n(?:Redo-Of: (\S+)\n)?Instruction-Base64: ([A-Za-z0-9+/=]*)\nInstruction-End: ([^\n]*)\s*$/;
 
 /**
- * Body of a proposal's review commit: the run's summary, then the instruction
- * it ran, then a line saying whether the instruction is complete or was cut
- * at INSTRUCTION_CAP. Redo reads the instruction back from here.
+ * Body of a proposal's review commit: the run's summary, a readable copy of
+ * the instruction it ran (for people), then the tail above (for redo). The
+ * instruction is kept up to INSTRUCTION_CAP chars; a cut is recorded.
  */
-export function proposalBody(summary: string, instruction: string): string {
+export function proposalBody(summary: string, instruction: string, redoOf?: string): string {
   const full = instruction.trim();
   const kept = full.slice(0, INSTRUCTION_CAP);
-  const end =
-    kept.length === full.length
-      ? `${INSTRUCTION_END} complete`
-      : `${INSTRUCTION_END} cut, kept ${kept.length} of ${full.length} chars`;
-  return `${summary.trim()}\n\nInstruction:\n${kept}\n\n${end}`;
+  const end = kept.length === full.length ? "complete" : `cut, kept ${kept.length} of ${full.length} chars`;
+  const lead = redoOf ? `Redo of proposal ${redoOf} on current notes.\n\n` : "";
+  const tail = `${redoOf ? `Redo-Of: ${redoOf}\n` : ""}Instruction-Base64: ${Buffer.from(kept, "utf-8").toString("base64")}\nInstruction-End: ${end}`;
+  return `${lead}${summary.trim()}\n\nInstruction:\n${kept}\n\n${tail}`;
 }
+
+/** A review body without the machine-read tail (what people read), and the redo link in it. */
+export function splitProposalTail(body: string): { text: string; redoOf?: string } {
+  const m = TAIL.exec(body);
+  return m ? { text: body.slice(0, m.index).trim(), redoOf: m[1] } : { text: body.trim() };
+}
+
+/**
+ * Bodies from before redo have no tail. They were cut at 2000 chars, and git
+ * strips trailing whitespace per line and collapses blank-line runs, so a cut
+ * one can read back far shorter than 2000 (one cut at 2000 read back as
+ * 1943). Any legacy instruction at least this long may have been cut.
+ */
+export const LEGACY_MAY_BE_CUT = 1500;
 
 export type StoredInstruction =
   | { ok: true; instruction: string }
@@ -123,28 +153,30 @@ export type StoredInstruction =
 
 /**
  * The instruction stored in a proposal's review body (see proposalBody).
- * The first "Instruction:" heading counts: the summary before it is the
- * model's, the instruction after it is the caller's, and either could quote
- * the heading, so this is a best reading, not a proof. Bodies from before
- * redo have no Instruction-End line and were cut at 2000 chars; git trims
- * trailing whitespace and blank-line runs from commit messages, so one that
- * reads back within 10 chars of that cap is treated as possibly cut.
+ * Since redo: the exact copy in the tail. Before: the text after the first
+ * "Instruction:" heading, which a quoting summary could confuse, and which
+ * is refused as possibly cut from LEGACY_MAY_BE_CUT chars on.
  */
 export function storedInstruction(body: string): StoredInstruction {
+  const tail = TAIL.exec(body);
+  if (tail) {
+    if (tail[3].trim() !== "complete") return { ok: false, reason: "truncated" };
+    const instruction = Buffer.from(tail[2], "base64").toString("utf-8");
+    return instruction ? { ok: true, instruction } : { ok: false, reason: "missing" };
+  }
   const head = /(^|\n\n)Instruction:\n/.exec(body);
   if (!head) return { ok: false, reason: "missing" };
-  const rest = body.slice(head.index + head[0].length);
-  const end = /\n\nInstruction-End: (.*)\s*$/.exec(rest);
-  const instruction = (end ? rest.slice(0, end.index) : rest).trim();
+  const instruction = body.slice(head.index + head[0].length).trim();
   if (!instruction) return { ok: false, reason: "missing" };
-  if (end) return end[1].trim() === "complete" ? { ok: true, instruction } : { ok: false, reason: "truncated" };
-  if (instruction.length >= LEGACY_INSTRUCTION_CAP - 10) return { ok: false, reason: "truncated" };
+  if (instruction.length >= LEGACY_MAY_BE_CUT) return { ok: false, reason: "truncated" };
   return { ok: true, instruction };
 }
 
 /** One review's outcome in acceptAll. */
-export type AcceptAllItem = { id: string; kind: ReviewKind; title: string } & (
+export type AcceptAllItem = { id: string; kind?: ReviewKind; title?: string } & (
   | { status: "accepted"; commit: string; filesChanged: string[] }
+  /** Not attempted: no longer pending, replaced by a redo, or being redone. */
+  | { status: "skipped"; message: string }
   /** Changed on both sides; untouched, as a single accept leaves it. */
   | { status: "conflict"; conflicts: string[] }
   | { status: "forgotten"; files: string[]; message: string }
@@ -156,21 +188,26 @@ export interface AcceptAllResult {
   accepted: number;
   conflicts: number;
   forgotten: number;
+  skipped: number;
   errors: number;
 }
 
 export type RedoResult =
-  /** The new review waiting for a human; the old one was rejected. */
-  | { ok: true; id: string; branch: string; replaced: string }
+  /** The new review waiting for a human. The old one stays pending until a human rejects it. */
+  | { ok: true; id: string; branch: string; redoOf: string }
   | { ok: false; reason: "not_found" }
-  /** Refused before anything ran; the old review is kept. */
-  | { ok: false; reason: "not_a_proposal" | "no_instruction" | "truncated" | "busy"; message: string }
+  /** Refused before anything ran. */
+  | { ok: false; reason: "not_a_proposal" | "no_instruction" | "truncated" | "busy" | "already_redone"; message: string }
   /** The re-run failed or had nothing to change; the old review is kept. */
   | { ok: false; reason: "failed" | "nothing_to_change"; message: string }
   | { ok: false; reason: "error"; message: string };
 
-/** Runs an instruction as a new proposal: proposeMutation, bound to a memory. */
-export type Proposer = (instruction: string) => Promise<ProposalResult>;
+/**
+ * Runs an instruction as a new proposal: proposeMutation bound to a memory,
+ * passing `redoOf` on (proposeMutation's options.redoOf) so the new review
+ * records which proposal it redoes.
+ */
+export type Proposer = (instruction: string, redoOf: string) => Promise<ProposalResult>;
 
 /** Reviews being redone right now (bundle root + id), so a double click runs once. */
 const redoing = new Set<string>();
@@ -227,6 +264,10 @@ export class DreamReviews {
       if (!ID_PATTERN.test(id)) continue; // someone else's branch; not ours to show
       reviews.push(await this.describe(id));
     }
+    for (const r of reviews) {
+      const old = r.redoOf ? reviews.find((x) => x.id === r.redoOf) : undefined;
+      if (old && !old.replacedBy) old.replacedBy = r.id;
+    }
     return reviews;
   }
 
@@ -262,6 +303,9 @@ export class DreamReviews {
    * entries, and every index.md is regenerated.
    */
   async accept(id: string): Promise<AcceptResult> {
+    if (redoing.has(this.redoKey(id))) {
+      return { ok: false, reason: "busy", message: "A redo of this proposal is running; try again once it finishes." };
+    }
     return this.kb.withWriteLock(async () => {
       if (!(await this.exists(id))) return { ok: false, reason: "not_found" } as const;
       const branch = DREAM_BRANCH_PREFIX + id;
@@ -531,27 +575,40 @@ export class DreamReviews {
   }
 
   /**
-   * Accept every pending review, oldest first, each through accept() (which
-   * takes the write lock itself, so other writes can run between them). One
-   * failing never stops the rest: a conflicting review stays untouched, as a
-   * single accept leaves it. A later review can conflict with an earlier one
-   * merged in the same batch. The set is what is pending when this starts.
+   * Merge all: accept the reviews named in `ids` (the ones a human saw),
+   * oldest first, each through accept() (which takes the write lock itself,
+   * so other writes can run between them). One failing never stops the rest:
+   * a conflicting review stays untouched, as a single accept leaves it. Ids no
+   * longer pending, proposals replaced by a pending redo, and proposals being
+   * redone are skipped. A later review can conflict with an earlier one
+   * merged in the same batch.
    */
-  async acceptAll(): Promise<AcceptAllResult> {
-    const pending = (await this.list()).sort((a, b) => idOrder(a.id, b.id));
+  async acceptAll(ids: string[]): Promise<AcceptAllResult> {
+    const pending = new Map((await this.list()).map((r) => [r.id, r]));
+    const wanted = [...new Set(ids)].sort(idOrder);
     const results: AcceptAllItem[] = [];
-    for (const r of pending) {
-      const who = { id: r.id, kind: r.kind, title: r.title };
+    for (const id of wanted) {
+      const r = pending.get(id);
+      if (!r) {
+        results.push({ id, status: "skipped", message: "no longer pending" });
+        continue;
+      }
+      const who = { id, kind: r.kind, title: r.title };
+      if (r.replacedBy) {
+        results.push({ ...who, status: "skipped", message: `replaced by ${r.replacedBy}; check that one, then reject this` });
+        continue;
+      }
       let res: AcceptResult;
       try {
-        res = await this.accept(r.id);
+        res = await this.accept(id);
       } catch (err) {
         res = { ok: false, reason: "error", message: (err as Error).message };
       }
       if (res.ok) results.push({ ...who, status: "accepted", commit: res.commit, filesChanged: res.filesChanged });
       else if (res.reason === "conflict") results.push({ ...who, status: "conflict", conflicts: res.conflicts });
       else if (res.reason === "forgotten") results.push({ ...who, status: "forgotten", files: res.files, message: res.message });
-      else if (res.reason === "not_found") results.push({ ...who, status: "error", message: "no longer pending" });
+      else if (res.reason === "not_found") results.push({ ...who, status: "skipped", message: "no longer pending" });
+      else if (res.reason === "busy") results.push({ ...who, status: "skipped", message: res.message });
       else results.push({ ...who, status: "error", message: res.message });
     }
     const count = (s: AcceptAllItem["status"]) => results.filter((x) => x.status === s).length;
@@ -560,6 +617,7 @@ export class DreamReviews {
       accepted: count("accepted"),
       conflicts: count("conflict"),
       forgotten: count("forgotten"),
+      skipped: count("skipped"),
       errors: count("error"),
     };
   }
@@ -567,20 +625,28 @@ export class DreamReviews {
   /**
    * Run a proposal's stored instruction again, as a new proposal against the
    * current live memory, through `propose` (proposeMutation, the propose
-   * path). Nothing is applied: the result is a new review for a human to
-   * accept. Only once that new review exists is the old one rejected; a
-   * failed run, or one with nothing to change, keeps the old one. Dreams are
-   * refused (reject one; the next dream runs against current notes), and so
-   * is a proposal whose stored instruction is missing or may be cut.
+   * path). Nothing is applied and nothing is removed: the result is a new
+   * review, marked as redoing this one, for a human to accept; this one stays
+   * pending (list() marks it replacedBy) until the human rejects it. Dreams
+   * are refused (reject one; the next dream runs against current notes), and
+   * so is a proposal whose stored instruction is missing or may be cut, or
+   * that already has a pending redo.
    */
   async redo(id: string, propose: Proposer): Promise<RedoResult> {
-    const review = await this.get(id);
+    const review = (await this.list()).find((r) => r.id === id);
     if (!review) return { ok: false, reason: "not_found" };
     if (review.kind !== "proposal") {
       return {
         ok: false,
         reason: "not_a_proposal",
         message: "Only an agent proposal can be redone. Reject this dream; the next dream runs against your current notes.",
+      };
+    }
+    if (review.replacedBy) {
+      return {
+        ok: false,
+        reason: "already_redone",
+        message: `This proposal was already redone as ${review.replacedBy}. Check that one, then reject this.`,
       };
     }
     const body = (await this.git.raw(["log", "-1", "--format=%b", review.branch])).trim();
@@ -592,35 +658,38 @@ export class DreamReviews {
             ok: false,
             reason: "truncated",
             message:
-              "This proposal's stored instruction may be cut short, so running it again could do something different. " +
-              "Reject it and ask the agent to propose it again, or merge it by hand.",
+              "This proposal's stored instruction may have been cut, so running it again could do something different. " +
+              "Re-send the instruction by hand (or ask the agent to propose it again), then reject this one.",
           };
     }
-    const key = `${this.kb.bundle.root}\0${id}`;
+    const key = this.redoKey(id);
     if (redoing.has(key)) return { ok: false, reason: "busy", message: "This proposal is already being redone." };
     redoing.add(key);
     try {
       let made: ProposalResult;
       try {
-        made = await propose(stored.instruction);
+        made = await propose(stored.instruction, id);
       } catch (err) {
         return { ok: false, reason: "error", message: (err as Error).message };
       }
       if (!made.outcome.ok) {
-        return { ok: false, reason: "failed", message: `The re-run failed; the old proposal is kept. ${made.outcome.error}` };
+        return { ok: false, reason: "failed", message: `The re-run failed; the proposal is unchanged. ${made.outcome.error}` };
       }
       if (!made.review) {
         return {
           ok: false,
           reason: "nothing_to_change",
-          message: "Run against your current notes, the instruction changed nothing (it may already be in). The old proposal is kept; reject it if so.",
+          message: "Run against your current notes, the instruction changed nothing (it may already be in). Reject this proposal if so.",
         };
       }
-      await this.reject(id);
-      return { ok: true, id: made.review.id, branch: made.review.branch, replaced: id };
+      return { ok: true, id: made.review.id, branch: made.review.branch, redoOf: id };
     } finally {
       redoing.delete(key);
     }
+  }
+
+  private redoKey(id: string): string {
+    return `${this.kb.bundle.root}\0${id}`;
   }
 
   /** Discard a review. Returns false when there is no such review. */
@@ -645,16 +714,18 @@ export class DreamReviews {
       this.changedConcepts(base, branch),
       this.git.raw(["rev-list", "--count", `${base}..HEAD`]),
     ]);
+    const { text, redoOf } = splitProposalTail(body ?? "");
     return {
       id,
       branch,
       kind: title.trim().startsWith(PROPOSAL_TITLE_PREFIX) ? "proposal" : "dream",
       createdAt: createdAt.trim(),
       title: title.trim(),
-      summary: (body ?? "").trim(),
+      summary: text,
       filesChanged,
       base,
       liveCommitsSince: Number(since.trim()) || 0,
+      ...(redoOf ? { redoOf } : {}),
     };
   }
 

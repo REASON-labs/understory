@@ -66,16 +66,26 @@ export function dreamRouter(kb: KnowledgeBase, label: string | null = null): Rou
   });
 
   /**
-   * Merge all: accept every pending review, oldest first, each as a single
-   * accept would. A conflicting review is left untouched and listed; one
-   * failing never stops the rest. Always 200 with a per-review outcome.
+   * Merge all: accept the reviews named in the body, {"ids": [...]} (the ones
+   * the human saw), oldest first, each as a single accept would. Ids no longer
+   * pending, proposals replaced by a pending redo and ones being redone are
+   * skipped; a conflicting review is left untouched. One failing never stops
+   * the rest. 200 with a per-review outcome; 400 when ids is missing or empty.
    * An approval route (APPROVAL_ROUTES). Registered before the :id routes.
    */
-  router.post("/dream/reviews/accept-all", async (_req, res) => {
+  router.post("/dream/reviews/accept-all", express.json({ limit: "256kb" }), async (req, res) => {
     const r = reviews();
     if (!r) return void res.status(404).json({ ok: false, reason: "not_found", error: "reviews need GIT_AUTOCOMMIT=true" });
+    const ids = (req.body as { ids?: unknown } | undefined)?.ids;
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1000 || !ids.every((x) => typeof x === "string" && x)) {
+      return void res.status(400).json({
+        ok: false,
+        reason: "bad_request",
+        error: 'send {"ids": [...]}: the ids of the pending reviews to merge (1 to 1000)',
+      });
+    }
     try {
-      res.json({ ok: true, ...(await r.acceptAll()) });
+      res.json({ ok: true, ...(await r.acceptAll(ids as string[])) });
     } catch (err) {
       res.status(500).json({ ok: false, reason: "error", message: (err as Error).message });
     }
@@ -106,15 +116,16 @@ export function dreamRouter(kb: KnowledgeBase, label: string | null = null): Rou
 
   /**
    * Redo a proposal on current notes: run its stored instruction again as a
-   * new proposal (the propose path, nothing applied), then reject the old
-   * one. Waits for the whole agent run. 409 when refused (a dream, a missing
-   * or possibly cut instruction, already running, nothing to change); the
-   * old review is kept in every case but success. An approval route.
+   * new proposal (the propose path, nothing applied), marked as redoing this
+   * one. The old one stays pending, marked replacedBy, for the human to reject
+   * after checking the new one. Waits for the whole agent run. 409 when
+   * refused (a dream, a missing or possibly cut instruction, already redone,
+   * already running, nothing to change). An approval route.
    */
   router.post("/dream/reviews/:id/redo", async (req, res) => {
     const r = reviews();
     if (!r) return void res.status(404).json({ ok: false, reason: "not_found" });
-    const result = await r.redo(req.params.id, (instruction) => proposeMutation(kb, instruction));
+    const result = await r.redo(req.params.id, (instruction, redoOf) => proposeMutation(kb, instruction, { redoOf }));
     if (result.ok) return void res.json(result);
     const status =
       result.reason === "not_found" ? 404 : result.reason === "error" || result.reason === "failed" ? 500 : 409;

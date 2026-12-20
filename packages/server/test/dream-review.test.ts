@@ -93,19 +93,31 @@ describe("dream review API", () => {
     expect(existsSync(path.join(root, "hub.md"))).toBe(false);
   }, 30_000);
 
-  it("accept-all merges every pending review and is not taken for a review id", async () => {
-    expect(await (await fetch(`${baseUrl}/dream/reviews/accept-all`, { method: "POST" })).json()).toEqual({
-      ok: true,
-      results: [],
-      accepted: 0,
-      conflicts: 0,
-      forgotten: 0,
-      errors: 0,
-    });
+  it("accept-all merges the ids it is sent and is not taken for a review id", async () => {
+    const mergeAll = (body?: unknown) =>
+      fetch(`${baseUrl}/dream/reviews/accept-all`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    // The ids the human saw are required.
+    for (const bad of [undefined, {}, { ids: [] }, { ids: "x" }, { ids: [1] }]) {
+      const res = await mergeAll(bad);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ ok: false, reason: "bad_request" });
+    }
     const id = await makeReview();
-    const res = await fetch(`${baseUrl}/dream/reviews/accept-all`, { method: "POST" });
+    const res = await mergeAll({ ids: [id, "20990101-000000"] });
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ ok: true, accepted: 1, results: [{ id, status: "accepted", filesChanged: ["/hub.md"] }] });
+    expect(await res.json()).toMatchObject({
+      ok: true,
+      accepted: 1,
+      skipped: 1,
+      results: [
+        { id, status: "accepted", filesChanged: ["/hub.md"] },
+        { id: "20990101-000000", status: "skipped" },
+      ],
+    });
     expect(existsSync(path.join(root, "hub.md"))).toBe(true);
     expect(await (await fetch(`${baseUrl}/dream/reviews`)).json()).toEqual([]);
   }, 30_000);

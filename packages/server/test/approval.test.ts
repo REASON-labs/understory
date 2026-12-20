@@ -49,6 +49,13 @@ async function start(auth: AuthConfig): Promise<void> {
 
 const post = (url: string, token: string) =>
   fetch(`${base}${url}`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+/** POST a JSON body (Merge all takes {"ids": [...]}). */
+const postJson = (url: string, token: string, body: unknown) =>
+  fetch(`${base}${url}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
 const get = (url: string, token: string) => fetch(`${base}${url}`, { headers: { Authorization: `Bearer ${token}` } });
 
 beforeEach(async () => {
@@ -145,18 +152,18 @@ describe("with AUTH_TOKEN_APPROVE set", () => {
 
   it("refuses merge all with the full or read-only token and changes nothing", async () => {
     const id = await makeReview();
-    const res = await post("/api/dream/reviews/accept-all", FULL);
+    const res = await postJson("/api/dream/reviews/accept-all", FULL, { ids: [id] });
     expect(res.status).toBe(403);
     expect(await res.json()).toMatchObject({ approval: true });
-    expect((await post("/api/DREAM/REVIEWS/ACCEPT-ALL", FULL)).status).toBe(403);
-    expect((await post("/api/dream/reviews/accept-all", RO)).status).toBe(403);
+    expect((await postJson("/api/DREAM/REVIEWS/ACCEPT-ALL", FULL, { ids: [id] })).status).toBe(403);
+    expect((await postJson("/api/dream/reviews/accept-all", RO, { ids: [id] })).status).toBe(403);
     expect(existsSync(path.join(root, "hub.md"))).toBe(false);
     expect((await get(`/api/dream/reviews/${id}`, FULL)).status).toBe(200);
   }, 30_000);
 
   it("merges all with the approval token", async () => {
     const id = await makeReview();
-    const res = await post("/api/dream/reviews/accept-all", APPROVE);
+    const res = await postJson("/api/dream/reviews/accept-all", APPROVE, { ids: [id] });
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ ok: true, accepted: 1, results: [{ id, status: "accepted" }] });
     expect(existsSync(path.join(root, "hub.md"))).toBe(true);
@@ -212,8 +219,8 @@ describe("without AUTH_TOKEN_APPROVE", () => {
     expect(existsSync(path.join(root, "hub.md"))).toBe(true);
   }, 30_000);
   it("keeps today's behaviour for merge all: the full token merges", async () => {
-    await makeReview();
-    expect((await post("/api/dream/reviews/accept-all", FULL)).status).toBe(200);
+    const id = await makeReview();
+    expect((await postJson("/api/dream/reviews/accept-all", FULL, { ids: [id] })).status).toBe(200);
     expect(existsSync(path.join(root, "hub.md"))).toBe(true);
   }, 30_000);
 });

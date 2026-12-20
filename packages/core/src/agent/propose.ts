@@ -26,16 +26,18 @@ export interface ProposalResult {
 export async function proposeMutation(
   kb: KnowledgeBase,
   instruction: string,
-  options: AgentOptions = {},
+  /** Agent options; `redoOf` marks the proposal as a redo of that review id (see DreamReviews.redo). */
+  options: AgentOptions & { redoOf?: string } = {},
   /** The agent run; injectable for tests, like runDream's. */
   runner: typeof runMutation = runMutation
 ): Promise<ProposalResult> {
   if (!kb.gitEnabled) {
     throw new Error("proposals need GIT_AUTOCOMMIT=true (a proposal is a git branch waiting for review)");
   }
+  const { redoOf, ...agentOptions } = options;
   let outcome!: MutationOutcome;
   const { branch } = await runInDreamWorktree(kb, async (worktreeKb) => {
-    outcome = await runner(worktreeKb, instruction, options);
+    outcome = await runner(worktreeKb, instruction, agentOptions);
     const changed = outcome.ok ? outcome.result.filesChanged : [];
     const firstLine = outcome.ok
       ? outcome.result.summary.split("\n").find((l) => l.trim())?.trim() ?? ""
@@ -43,7 +45,7 @@ export async function proposeMutation(
     return {
       keep: outcome.ok && changed.length > 0 && outcome.result.commits.length > 0,
       title: `${PROPOSAL_TITLE_PREFIX} ${changed.length} concept(s): ${firstLine.slice(0, 72)}`,
-      body: proposalBody(outcome.ok ? outcome.result.summary : "", instruction),
+      body: proposalBody(outcome.ok ? outcome.result.summary : "", instruction, redoOf),
     };
   });
   return {
