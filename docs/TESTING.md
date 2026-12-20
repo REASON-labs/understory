@@ -561,6 +561,24 @@ stop_server s12c
 - **G2c-d** accept with the approval token answers **200** and the last grep finds the fact. PASS.
 - **G2c-e** restart with `GIT_AUTOCOMMIT=false`: the startup log warns, and `memory_add` with `proptok` answers `Cannot propose: … GIT_AUTOCOMMIT=true`. PASS.
 
+**G2c-f Merge all and Redo.** Uses the model three times. Make two proposals on the same fact, then change it live:
+```bash
+cp -a $WORK/synthetic-template $WORK/s12f
+start_server s12f 3832 $WORK/s12f AUTH_TOKEN=fulltok AUTH_TOKEN_APPROVE=apptok AUTH_TOKEN_PROPOSE=proptok GIT_AUTOCOMMIT=true
+call() { curl -s $H -H "Authorization: Bearer $1" -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$2\",\"arguments\":$3}}" http://localhost:3832/mcp; }
+call proptok memory_add '{"content":"The staging database is backed up every Sunday at 02:00."}'
+call proptok memory_add '{"content":"The staging database backup moved to Saturday at 03:00."}'
+curl -s -o /dev/null -w "merge all with full token: %{http_code}\n" -X POST -H 'Authorization: Bearer fulltok' http://localhost:3832/api/dream/reviews/accept-all
+curl -s -X POST -H 'Authorization: Bearer apptok' http://localhost:3832/api/dream/reviews/accept-all | head -c 600; echo
+ID=$(curl -s -H 'Authorization: Bearer apptok' http://localhost:3832/api/dream/reviews | node -pe 'JSON.parse(require("fs").readFileSync(0))[0]?.id')
+curl -s -X POST -H 'Authorization: Bearer apptok' http://localhost:3832/api/dream/reviews/$ID/redo | head -c 400; echo
+stop_server s12f
+```
+- **G2c-f1** merge all with the full token answers **403**. PASS.
+- **G2c-f2** with the approval token it answers `ok: true`; the older proposal is `accepted`. If the newer one is `conflict` (depends on what the model wrote), it is still listed. PASS.
+- **G2c-f3** redo of a still-pending proposal answers `ok: true` with a new `id` and `replaced` = the old id; the review list holds the new id only, and nothing new is live until it is accepted. If nothing was pending, skip. PASS.
+- **G2c-f4** in the web UI: **Merge all (n)** asks to confirm with the count, then shows "N merged, M need a redo"; a conflicting proposal shows **Redo on current notes**, and **Redo all conflicting** redoes them one at a time. PASS.
+
 ### G2d. Dream history, Undo and Dream now
 
 Uses the model for one dream.

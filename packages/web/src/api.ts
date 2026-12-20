@@ -144,6 +144,23 @@ export type AcceptResult =
   | { ok: false; reason: "forgotten"; files: string[]; message: string }
   | { ok: false; reason: "error"; message: string };
 
+/** One review's outcome in Merge all. */
+export type AcceptAllItem = { id: string; kind: "dream" | "proposal"; title: string } & (
+  | { status: "accepted"; commit: string; filesChanged: string[] }
+  | { status: "conflict"; conflicts: string[] }
+  | { status: "forgotten"; files: string[]; message: string }
+  | { status: "error"; message: string }
+);
+
+export type AcceptAllResult =
+  | { ok: true; results: AcceptAllItem[]; accepted: number; conflicts: number; forgotten: number; errors: number }
+  | { ok?: false; reason?: string; message?: string; error?: string };
+
+export type RedoResult =
+  | { ok: true; id: string; branch: string; replaced: string }
+  | { ok: false; reason: "not_found" }
+  | { ok: false; reason: string; message: string };
+
 const TOKEN_KEY = "thelibrary-token";
 /** Where the token was saved before the rename to theLibrary; moved once on first read. */
 const LEGACY_TOKEN_KEY = "understory-token";
@@ -225,7 +242,7 @@ function approvalToken(): string {
 }
 
 /**
- * POST to an approval route (accept, reject, undo). Uses the approval token when one
+ * POST to an approval route (accept, reject, merge all, redo, undo). Uses the approval token when one
  * is held for this tab. If the server answers that approving needs the
  * approval token, ask for it once and retry.
  */
@@ -286,6 +303,8 @@ export const api = {
   acceptReview: (id: string) => approvalPost<AcceptResult>(`/api/dream/reviews/${encodeURIComponent(id)}/accept`),
   rejectReview: (id: string) =>
     approvalPost<{ ok: true; rejected: string } | { error: string }>(`/api/dream/reviews/${encodeURIComponent(id)}/reject`),
+  acceptAllReviews: () => approvalPost<AcceptAllResult>("/api/dream/reviews/accept-all"),
+  redoReview: (id: string) => approvalPost<RedoResult>(`/api/dream/reviews/${encodeURIComponent(id)}/redo`),
   undoDream: (commit: string) => approvalPost<UndoResult>(`/api/dream/undo/${encodeURIComponent(commit)}`),
   dreamNow: () => post<{ started: true } | { error: string }>("/api/dream/run"),
 };

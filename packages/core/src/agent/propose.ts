@@ -1,6 +1,6 @@
 import type { KnowledgeBase } from "../okf/knowledge-base.js";
 import { runMutation, type AgentOptions, type MutationOutcome } from "./agent.js";
-import { PROPOSAL_TITLE_PREFIX, runInDreamWorktree } from "./dream-review.js";
+import { PROPOSAL_TITLE_PREFIX, proposalBody, runInDreamWorktree } from "./dream-review.js";
 
 export interface ProposalResult {
   /** What the agent run did in its throwaway copy of the bundle. */
@@ -43,7 +43,7 @@ export async function proposeMutation(
     return {
       keep: outcome.ok && changed.length > 0 && outcome.result.commits.length > 0,
       title: `${PROPOSAL_TITLE_PREFIX} ${changed.length} concept(s): ${firstLine.slice(0, 72)}`,
-      body: `${outcome.ok ? outcome.result.summary.trim() : ""}\n\nInstruction:\n${instruction.trim().slice(0, 2000)}`,
+      body: proposalBody(outcome.ok ? outcome.result.summary : "", instruction),
     };
   });
   return {

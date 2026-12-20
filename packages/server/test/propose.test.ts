@@ -163,6 +163,32 @@ describe("with AUTH_TOKEN_PROPOSE", () => {
   }, 30_000);
 });
 
+describe("redo a proposal over /api", () => {
+  beforeEach(() => start({ full: FULL, approve: APPROVE, propose: PROPOSE }));
+
+  it("needs the approval token, and replaces the proposal with a new one run on current notes", async () => {
+    const c = await client(PROPOSE);
+    await c.callTool({ name: "memory_add", arguments: { content: "Billing runs on the 1st." } });
+    await c.close();
+    const [old] = await new DreamReviews(kb).list();
+    const redo = (token: string) =>
+      fetch(`${base}/api/dream/reviews/${old.id}/redo`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+
+    expect((await redo(PROPOSE)).status).toBe(403);
+    expect((await redo(FULL)).status).toBe(403);
+    expect((await new DreamReviews(kb).list()).map((r) => r.id)).toEqual([old.id]);
+
+    const res = await redo(APPROVE);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toMatchObject({ ok: true, replaced: old.id });
+    const now = await new DreamReviews(kb).list();
+    expect(now.map((r) => r.id)).toEqual([body.id]);
+    expect(now[0].kind).toBe("proposal");
+    expect(existsSync(path.join(root, "billing.md"))).toBe(false); // still only proposed
+  }, 30_000);
+});
+
 describe("without git", () => {
   it("refuses a proposal instead of writing for real", async () => {
     await start({ full: FULL, propose: PROPOSE }, new KnowledgeBase(root, { gitAutocommit: false }));

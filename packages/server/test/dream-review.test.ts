@@ -93,10 +93,36 @@ describe("dream review API", () => {
     expect(existsSync(path.join(root, "hub.md"))).toBe(false);
   }, 30_000);
 
+  it("accept-all merges every pending review and is not taken for a review id", async () => {
+    expect(await (await fetch(`${baseUrl}/dream/reviews/accept-all`, { method: "POST" })).json()).toEqual({
+      ok: true,
+      results: [],
+      accepted: 0,
+      conflicts: 0,
+      forgotten: 0,
+      errors: 0,
+    });
+    const id = await makeReview();
+    const res = await fetch(`${baseUrl}/dream/reviews/accept-all`, { method: "POST" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, accepted: 1, results: [{ id, status: "accepted", filesChanged: ["/hub.md"] }] });
+    expect(existsSync(path.join(root, "hub.md"))).toBe(true);
+    expect(await (await fetch(`${baseUrl}/dream/reviews`)).json()).toEqual([]);
+  }, 30_000);
+
+  it("redo refuses a dream and keeps it", async () => {
+    const id = await makeReview();
+    const res = await fetch(`${baseUrl}/dream/reviews/${id}/redo`, { method: "POST" });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ ok: false, reason: "not_a_proposal" });
+    expect((await fetch(`${baseUrl}/dream/reviews/${id}`)).status).toBe(200);
+  }, 30_000);
+
   it("returns 404 for unknown reviews", async () => {
     expect((await fetch(`${baseUrl}/dream/reviews/20990101-000000`)).status).toBe(404);
     expect((await fetch(`${baseUrl}/dream/reviews/20990101-000000/diff`)).status).toBe(404);
     expect((await fetch(`${baseUrl}/dream/reviews/nope/accept`, { method: "POST" })).status).toBe(404);
     expect((await fetch(`${baseUrl}/dream/reviews/nope/reject`, { method: "POST" })).status).toBe(404);
+    expect((await fetch(`${baseUrl}/dream/reviews/20990101-000000/redo`, { method: "POST" })).status).toBe(404);
   });
 });

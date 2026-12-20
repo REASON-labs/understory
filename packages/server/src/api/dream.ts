@@ -1,5 +1,5 @@
 import express, { type Router } from "express";
-import { DREAM_COMMIT_PREFIX, DreamReviews, runDream, type KnowledgeBase } from "@thelibrary/core";
+import { DREAM_COMMIT_PREFIX, DreamReviews, proposeMutation, runDream, type KnowledgeBase } from "@thelibrary/core";
 import { getDreamStatus, startDreamNow } from "../dreamer.js";
 
 /**
@@ -65,6 +65,22 @@ export function dreamRouter(kb: KnowledgeBase, label: string | null = null): Rou
     res.json((await reviews()?.list()) ?? []);
   });
 
+  /**
+   * Merge all: accept every pending review, oldest first, each as a single
+   * accept would. A conflicting review is left untouched and listed; one
+   * failing never stops the rest. Always 200 with a per-review outcome.
+   * An approval route (APPROVAL_ROUTES). Registered before the :id routes.
+   */
+  router.post("/dream/reviews/accept-all", async (_req, res) => {
+    const r = reviews();
+    if (!r) return void res.status(404).json({ ok: false, reason: "not_found", error: "reviews need GIT_AUTOCOMMIT=true" });
+    try {
+      res.json({ ok: true, ...(await r.acceptAll()) });
+    } catch (err) {
+      res.status(500).json({ ok: false, reason: "error", message: (err as Error).message });
+    }
+  });
+
   router.get("/dream/reviews/:id", async (req, res) => {
     const review = await reviews()?.get(req.params.id);
     if (!review) return void res.status(404).json({ error: "no such review" });
@@ -85,6 +101,23 @@ export function dreamRouter(kb: KnowledgeBase, label: string | null = null): Rou
     const result = await r.accept(req.params.id);
     if (result.ok) return void res.json(result);
     const status = result.reason === "not_found" ? 404 : result.reason === "error" ? 500 : 409;
+    res.status(status).json(result);
+  });
+
+  /**
+   * Redo a proposal on current notes: run its stored instruction again as a
+   * new proposal (the propose path, nothing applied), then reject the old
+   * one. Waits for the whole agent run. 409 when refused (a dream, a missing
+   * or possibly cut instruction, already running, nothing to change); the
+   * old review is kept in every case but success. An approval route.
+   */
+  router.post("/dream/reviews/:id/redo", async (req, res) => {
+    const r = reviews();
+    if (!r) return void res.status(404).json({ ok: false, reason: "not_found" });
+    const result = await r.redo(req.params.id, (instruction) => proposeMutation(kb, instruction));
+    if (result.ok) return void res.json(result);
+    const status =
+      result.reason === "not_found" ? 404 : result.reason === "error" || result.reason === "failed" ? 500 : 409;
     res.status(status).json(result);
   });
 

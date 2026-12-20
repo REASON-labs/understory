@@ -229,7 +229,7 @@ AUTH_TOKEN_APPROVE=$(openssl rand -hex 24)    # the only token that can accept, 
 |---|---|---|---|
 | Read tools over `/mcp`, `/api` GET | yes | yes | yes |
 | Write tools, web chat, file API | yes | **403** | **403** |
-| Accept or reject a review (dream or agent proposal) | **403** | **403** | yes |
+| Accept or reject a review (dream or agent proposal), Merge all, Redo a proposal | **403** | **403** | yes |
 | Undo a dream commit | **403** | **403** | yes |
 
 With it unset, `AUTH_TOKEN` approves as before. The web UI asks for the approval token the first time you accept, reject or undo, and keeps it for that browser tab only. It needs `AUTH_TOKEN` as well and must differ from the other two tokens. Not available in profile mode.
@@ -544,6 +544,8 @@ curl localhost:3800/api/dream/reviews                       # pending reviews: s
 curl localhost:3800/api/dream/reviews/<id>/diff             # the changes, as a plain-text diff
 curl -X POST localhost:3800/api/dream/reviews/<id>/accept   # merge into the live memory
 curl -X POST localhost:3800/api/dream/reviews/<id>/reject   # discard
+curl -X POST localhost:3800/api/dream/reviews/accept-all     # Merge all: accept every pending review, oldest first
+curl -X POST localhost:3800/api/dream/reviews/<id>/redo     # redo a proposal on current notes (a new review)
 ```
 
 (Add `-H "Authorization: Bearer $AUTH_TOKEN"` when auth is on.)
@@ -558,6 +560,24 @@ curl -X POST localhost:3800/api/dream/reviews/<id>/reject   # discard
   **same concept**, accept is refused with `409` and the conflicting paths;
   nothing is merged and the review stays, so reject it or resolve it by hand.
 - Accept returns a `revertCommand` (`git revert -m 1 ...`) that undoes it.
+- **Merge all** (button in the Reviews header, or `accept-all`) accepts every
+  pending review oldest first, each exactly as Accept would. One that clashes
+  with your notes is left untouched and listed; the rest still merge. The
+  answer lists each review as `accepted`, `conflict`, `forgotten` or `error`.
+  It merges what is pending when the request arrives, and a later review can
+  clash with an earlier one merged in the same batch.
+- **Redo on current notes** (on a conflicting proposal, and **Redo all
+  conflicting** after Merge all, or `redo`) runs the proposal's stored
+  instruction again through the propose path, against the memory as it is now.
+  The result is a new proposal for you to accept; only once it exists is the
+  old one discarded. A failed re-run, or one that changes nothing, keeps the
+  old one. It waits for the whole agent run (one model run per proposal) and
+  answers `409` for a dream (reject it; the next dream runs against your
+  current notes), for a proposal with no stored instruction, and for one whose
+  stored instruction may be cut: proposals made before this feature kept only
+  the first 2000 characters, so one at that length is refused. New proposals
+  store up to 20000 characters and mark a cut. Redo never writes a note itself.
+- Merge all and Redo are approval routes, like Accept.
 - The dream's trace is kept in the live `.traces/` either way.
 - Pending reviews also show under `reviews` in `/api/dream/status`, and the
   dream log line says `dream ready for review: dream/<id>`.

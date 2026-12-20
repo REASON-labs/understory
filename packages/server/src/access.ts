@@ -122,7 +122,10 @@ export function accessFor(provided: string, config: AuthConfig): Access | null {
 export const APPROVAL_ROUTES: ReadonlyArray<{ method: string; path: RegExp }> = [
   // Case-insensitive: Express matches routes regardless of letter case, so
   // /DREAM/... reaches the same handler and must count as an approval route.
-  { method: "POST", path: /^\/dream\/reviews\/[^/]+\/(accept|reject)\/?$/i },
+  // Redo replaces a proposal (rejects it once its re-run waits as a new review).
+  { method: "POST", path: /^\/dream\/reviews\/[^/]+\/(accept|reject|redo)\/?$/i },
+  // Merge all: accepts every pending review.
+  { method: "POST", path: /^\/dream\/reviews\/accept-all\/?$/i },
   // Undo a dream commit in the live memory (an accepted review or an apply-mode run).
   { method: "POST", path: /^\/dream\/undo\/[^/]+\/?$/i },
 ];
@@ -185,7 +188,7 @@ export function apiAccessGuard(req: Request, res: Response, next: NextFunction):
     if (reading || approval) return next();
     return void res
       .status(403)
-      .json({ error: "forbidden: the approval token can only read, approve or reject reviews, and undo dreams", access: "approve" });
+      .json({ error: "forbidden: the approval token can only read, approve, reject or redo reviews, and undo dreams", access: "approve" });
   }
   if (approval && res.locals.approvalSeparate === true) {
     // `approval: true` tells the web UI to ask for the approval token and retry.

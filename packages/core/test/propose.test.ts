@@ -11,7 +11,8 @@ import path from "node:path";
  */
 const { KnowledgeBase } = await import("../src/okf/index.js");
 const { runDream } = await import("../src/agent/dream.js");
-const { DreamReviews } = await import("../src/agent/dream-review.js");
+const { DreamReviews, PROPOSAL_TITLE_PREFIX, runInDreamWorktree, storedInstruction, proposalBody, INSTRUCTION_CAP } =
+  await import("../src/agent/dream-review.js");
 const { proposeMutation } = await import("../src/agent/propose.js");
 
 type KB = InstanceType<typeof KnowledgeBase>;
@@ -127,5 +128,104 @@ describe("proposals and dreams", () => {
     const second = await runDream(kb, { mode: "review" }, dreamWrites);
     expect(second.ran).toBe(false);
     expect(second.reason).toMatch(/review pending/);
+  });
+});
+
+describe("stored instruction", () => {
+  it("keeps the whole instruction, up to a 20000-char cap with a marker when cut", () => {
+    const long = "x".repeat(5000);
+    expect(storedInstruction(proposalBody("Did it.", long))).toEqual({ ok: true, instruction: long });
+    const huge = "y".repeat(INSTRUCTION_CAP + 5);
+    const body = proposalBody("Did it.", huge);
+    expect(body).toContain(`Instruction-End: cut, kept ${INSTRUCTION_CAP} of ${INSTRUCTION_CAP + 5} chars`);
+    expect(storedInstruction(body)).toEqual({ ok: false, reason: "truncated" });
+  });
+
+  it("reads bodies written before redo, treating one at the old 2000-char cap as possibly cut", () => {
+    expect(storedInstruction("Did it.\n\nInstruction:\nadd billing")).toEqual({ ok: true, instruction: "add billing" });
+    expect(storedInstruction(`Did it.\n\nInstruction:\n${"z".repeat(2000)}`)).toEqual({ ok: false, reason: "truncated" });
+    expect(storedInstruction("Did it.")).toEqual({ ok: false, reason: "missing" });
+    // An empty summary: git drops the leading blank lines.
+    expect(storedInstruction("Instruction:\nadd billing")).toEqual({ ok: true, instruction: "add billing" });
+  });
+});
+
+describe("redo a proposal on current notes", () => {
+  /** A proposer bound to this memory: proposeMutation with a stub run, recording what it was asked. */
+  function proposer(runner: never) {
+    const asked: string[] = [];
+    /** The review branches that existed when the re-run started. */
+    const before: string[][] = [];
+    const fn = async (instruction: string) => {
+      asked.push(instruction);
+      before.push(branches());
+      return proposeMutation(kb, instruction, {}, runner);
+    };
+    return { asked, before, fn };
+  }
+
+  it("runs the stored instruction as a new proposal, then rejects the old one", async () => {
+    const long = `add billing ${"detail ".repeat(600)}`.trim(); // past the old 2000-char cap
+    const old = (await proposeMutation(kb, long, {}, writes("/billing.md"))).review!.id;
+    const p = proposer(writes("/billing.md", "Added billing again."));
+
+    const result = await new DreamReviews(kb).redo(old, p.fn);
+
+    if (!result.ok) throw new Error(JSON.stringify(result));
+    expect(p.asked).toEqual([long]);
+    expect(p.before).toEqual([[`dream/${old}`]]); // the old review still existed while the new one was made
+    expect(result.replaced).toBe(old);
+    expect(result.id).not.toBe(old);
+    const listed = await new DreamReviews(kb).list();
+    expect(listed.map((r) => r.id)).toEqual([result.id]);
+    expect(listed[0].kind).toBe("proposal");
+    // Nothing applied: the new review waits for a human like any proposal.
+    expect(await exists("billing.md")).toBe(false);
+  });
+
+  it("keeps the old review when the re-run fails or changes nothing", async () => {
+    const old = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    const failing = (async () => ({ ok: false, status: "failed", error: "model died" })) as never;
+    const idle = (async () => ({
+      ok: true,
+      result: { summary: "Already there.", filesChanged: [], steps: 1, traceId: "t", commits: [] },
+    })) as never;
+
+    expect(await new DreamReviews(kb).redo(old, proposer(failing).fn)).toMatchObject({ ok: false, reason: "failed" });
+    expect(await new DreamReviews(kb).redo(old, proposer(idle).fn)).toMatchObject({ ok: false, reason: "nothing_to_change" });
+    expect(branches()).toEqual([`dream/${old}`]);
+  });
+
+  it("refuses a dream, without running anything", async () => {
+    const report = await runDream(kb, { mode: "review" }, writes("/hub.md", "Wired the stray in."));
+    const id = report.review!.branch.slice("dream/".length);
+    const p = proposer(writes("/x.md"));
+
+    const result = await new DreamReviews(kb).redo(id, p.fn);
+
+    expect(result).toMatchObject({ ok: false, reason: "not_a_proposal" });
+    expect((result as { message: string }).message).toMatch(/next dream runs against your current notes/);
+    expect(p.asked).toEqual([]);
+    expect(branches()).toEqual([`dream/${id}`]);
+  });
+
+  it("refuses a proposal whose stored instruction may be cut, or is missing", async () => {
+    const keep = (body: string) =>
+      runInDreamWorktree(kb, async (w) => {
+        await w.writeConcept("/legacy.md", fm("Legacy"), "# Legacy\n", "Added legacy.");
+        return { keep: true, title: `${PROPOSAL_TITLE_PREFIX} 1 concept(s): legacy`, body };
+      });
+    const cut = (await keep(`Added legacy.\n\nInstruction:\n${"q".repeat(2000)}`)).branch!.slice("dream/".length);
+    const none = (await keep("Added legacy.")).branch!.slice("dream/".length);
+    const tooLong = (await proposeMutation(kb, "w".repeat(INSTRUCTION_CAP + 1), {}, writes("/w.md"))).review!.id;
+    const p = proposer(writes("/x.md"));
+    const reviews = new DreamReviews(kb);
+
+    expect(await reviews.redo(cut, p.fn)).toMatchObject({ ok: false, reason: "truncated" });
+    expect(await reviews.redo(tooLong, p.fn)).toMatchObject({ ok: false, reason: "truncated" });
+    expect(await reviews.redo(none, p.fn)).toMatchObject({ ok: false, reason: "no_instruction" });
+    expect(await reviews.redo("20990101-000000", p.fn)).toEqual({ ok: false, reason: "not_found" });
+    expect(p.asked).toEqual([]);
+    expect(branches()).toHaveLength(3);
   });
 });

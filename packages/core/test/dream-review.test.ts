@@ -19,6 +19,7 @@ const { KnowledgeBase } = await import("../src/okf/index.js");
 const { runMutation } = await import("../src/agent/agent.js");
 const { runDream } = await import("../src/agent/dream.js");
 const { DreamReviews, addedLogBullets, resolveDreamMode } = await import("../src/agent/dream-review.js");
+const { proposeMutation } = await import("../src/agent/propose.js");
 
 type KB = InstanceType<typeof KnowledgeBase>;
 
@@ -320,5 +321,83 @@ describe("review mode: accept and reject", () => {
     expect(await reviews.diff("20990101-000000")).toBeNull();
     expect(await reviews.accept("--force")).toEqual({ ok: false, reason: "not_found" });
     expect(await reviews.reject("main")).toBe(false);
+  });
+});
+
+describe("accept all", () => {
+
+  /** A stub agent run (no model) that writes `file` with `body` through the worktree KB. */
+  function writes(file: string, body: string) {
+    return (async (k: KB) => {
+      const scope = { commitPrefix: undefined, touched: new Set<string>(), commits: [] as string[] };
+      await k.withRunScope(scope, () => k.writeConcept(file, fm(path.basename(file, ".md")), body, `Wrote ${file}.`));
+      return { ok: true, result: { summary: `Wrote ${file}.`, filesChanged: [file], steps: 1, traceId: "t", commits: scope.commits } };
+    }) as never;
+  }
+  const propose = async (file: string, body: string) =>
+    (await proposeMutation(kb, `write ${file}`, {}, writes(file, body))).review!.id;
+
+  it("merges the clean reviews and leaves the conflicting ones and their concepts untouched", async () => {
+    await kb.writeConcept("/shared.md", fm("Shared"), "# Shared\n\noriginal\n", "Added shared.");
+    const clean = await propose("/a.md", "# A\n");
+    const clashing = await propose("/shared.md", "# Shared\n\nproposal version\n");
+    const clean2 = await propose("/b.md", "# B\n");
+    // A backlog edit lands live on the same lines after the proposals were cut.
+    await kb.writeConcept("/shared.md", fm("Shared"), "# Shared\n\nuser version\n", "User edited shared.");
+
+    const result = await new DreamReviews(kb).acceptAll();
+
+    expect(result.results.map((r) => [r.id, r.status])).toEqual([
+      [clean, "accepted"],
+      [clashing, "conflict"],
+      [clean2, "accepted"],
+    ]);
+    expect(result).toMatchObject({ accepted: 2, conflicts: 1, forgotten: 0, errors: 0 });
+    expect(result.results[1]).toMatchObject({ kind: "proposal", conflicts: ["/shared.md"] });
+    expect(await exists("a.md")).toBe(true);
+    expect(await exists("b.md")).toBe(true);
+    expect(await read("shared.md")).toContain("user version");
+    expect(await read("shared.md")).not.toMatch(/<<<<<<<|>>>>>>>/);
+    expect(git("status", "--porcelain", "--untracked-files=no").trim()).toBe("");
+    expect((await new DreamReviews(kb).list()).map((r) => r.id)).toEqual([clashing]);
+  }, 60_000);
+
+  it("goes oldest first: of two proposals on the same lines, the older merges and the newer conflicts", async () => {
+    await kb.writeConcept("/shared.md", fm("Shared"), "# Shared\n\noriginal\n", "Added shared.");
+    const older = await propose("/shared.md", "# Shared\n\nfirst\n");
+    const newer = await propose("/shared.md", "# Shared\n\nsecond\n");
+
+    const result = await new DreamReviews(kb).acceptAll();
+
+    expect(result.results.map((r) => [r.id, r.status])).toEqual([
+      [older, "accepted"],
+      [newer, "conflict"],
+    ]);
+    expect(await read("shared.md")).toContain("first");
+  }, 60_000);
+
+  it("keeps going when one accept throws", async () => {
+    const first = await propose("/a.md", "# A\n");
+    const second = await propose("/b.md", "# B\n");
+    const original = DreamReviews.prototype.accept;
+    const spy = vi.spyOn(DreamReviews.prototype, "accept").mockImplementation(async function (this: InstanceType<typeof DreamReviews>, id: string) {
+      if (id === first) throw new Error("disk full");
+      return original.call(this, id);
+    });
+    try {
+      const result = await new DreamReviews(kb).acceptAll();
+      expect(result.results).toMatchObject([
+        { id: first, status: "error", message: "disk full" },
+        { id: second, status: "accepted" },
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await exists("b.md")).toBe(true);
+    expect((await new DreamReviews(kb).list()).map((r) => r.id)).toEqual([first]);
+  }, 60_000);
+
+  it("returns an empty batch when nothing is pending", async () => {
+    expect(await new DreamReviews(kb).acceptAll()).toEqual({ results: [], accepted: 0, conflicts: 0, forgotten: 0, errors: 0 });
   });
 });
