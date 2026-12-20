@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
@@ -27,7 +28,7 @@ vi.mock("@thelibrary/core", async (importOriginal) => {
   };
 });
 
-const { KnowledgeBase, DreamReviews } = await import("@thelibrary/core");
+const { KnowledgeBase, DreamReviews, PROPOSAL_TITLE_PREFIX } = await import("@thelibrary/core");
 const { buildApp } = await import("../src/app.js");
 const { singleMemoryHost } = await import("../src/host.js");
 const { accessFor, mayCallTool, resolveAuthConfig } = await import("../src/access.js");
@@ -189,6 +190,48 @@ describe("redo a proposal over /api", () => {
     const replaced = await fetch(`${base}/api/dream/replaced`, { headers: { Authorization: `Bearer ${PROPOSE}` } });
     expect(replaced.status).toBe(200);
     expect(await replaced.json()).toMatchObject([{ id: old.id, ref: `refs/thelibrary/replaced/${old.id}` }]);
+    expect(existsSync(path.join(root, "billing.md"))).toBe(false); // still only proposed
+  }, 30_000);
+});
+
+describe("Edit and redo over /api", () => {
+  beforeEach(() => start({ full: FULL, approve: APPROVE, propose: PROPOSE }));
+
+  it("takes an edited instruction for a possibly cut proposal, from the approval token only", async () => {
+    // A proposal from before the tail format, cut at 2000 characters.
+    const git = (...a: string[]) => execFileSync("git", ["-C", root, ...a], { encoding: "utf8" }).trim();
+    const commit = git(
+      "commit-tree", "HEAD^{tree}", "-p", "HEAD",
+      "-m", `${PROPOSAL_TITLE_PREFIX} 1 concept(s): legacy`,
+      "-m", `Added legacy.\n\nInstruction:\n${"q".repeat(2000)}`
+    );
+    const id = "20200101-000000";
+    git("branch", `dream/${id}`, commit);
+    const redo = (token: string, body: unknown) =>
+      fetch(`${base}/api/dream/reviews/${id}/redo`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    expect((await redo(PROPOSE, { instruction: "add billing" })).status).toBe(403);
+    expect((await redo(FULL, { instruction: "add billing" })).status).toBe(403);
+    expect((await redo(APPROVE, { instruction: 42 })).status).toBe(400);
+    const empty = await redo(APPROVE, { instruction: "   " });
+    expect(empty.status).toBe(409);
+    expect(await empty.json()).toMatchObject({ reason: "no_instruction" });
+    const long = await redo(APPROVE, { instruction: "w".repeat(20_001) });
+    expect(long.status).toBe(400);
+    expect(await long.json()).toMatchObject({ reason: "too_long", message: expect.stringContaining("20000") });
+    expect((await new DreamReviews(kb).list()).map((r) => r.id)).toEqual([id]);
+
+    const res = await redo(APPROVE, { instruction: "add billing, all of it" });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toMatchObject({ ok: true, redoOf: id });
+    const [now] = await new DreamReviews(kb).list();
+    expect(now).toMatchObject({ id: body.id, redoOf: id });
+    expect(now.summary).toContain("add billing, all of it");
     expect(existsSync(path.join(root, "billing.md"))).toBe(false); // still only proposed
   }, 30_000);
 });

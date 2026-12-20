@@ -548,6 +548,8 @@ curl -X POST -H 'Content-Type: application/json' -d '{"ids":["<id>","<id>"]}' \
   localhost:3800/api/dream/reviews/accept-all                # Merge all: accept these, oldest first
 curl localhost:3800/api/dream/replaced                       # originals a redo archived (read-only)
 curl -X POST localhost:3800/api/dream/reviews/<id>/redo     # redo a proposal on current notes (a new review)
+curl -X POST -H 'Content-Type: application/json' -d '{"instruction":"..."}' \
+  localhost:3800/api/dream/reviews/<id>/redo                 # Edit and redo: only when the stored instruction may be cut or is missing
 ```
 
 (Add `-H "Authorization: Bearer $AUTH_TOKEN"` when auth is on.)
@@ -626,7 +628,19 @@ is merged or run again.
   and for one whose stored instruction may be cut: proposals made before this
   feature kept only the first 2000 characters, and git's whitespace cleanup
   can make a cut one read back much shorter, so any of those at 1500
-  characters or more is refused (re-send it by hand). New proposals store the
+  characters or more is refused (`truncated`). For those two (`truncated`,
+  `no_instruction`) the card then offers **Edit and redo**: a text box with
+  the stored readable instruction (it may be cut: check and complete it);
+  your text is run instead, with everything else as for Redo (family rule,
+  `sha` check, forgotten sources, the result waits for Accept), and the new
+  proposal stores it whole, so later redos need no edit. Over the API:
+  `{"instruction": "..."}` in the redo body: an approval route, as Redo (the
+  approval token only when `AUTH_TOKEN_APPROVE` is set; otherwise the full
+  token; never the propose token).
+  It is refused for a proposal whose stored instruction is whole (`409`,
+  `not_editable`: a normal redo always runs exactly what was stored), when
+  empty (`409`, `no_instruction`) and over 20000 characters (`400`,
+  `too_long`, so it is always stored whole). New proposals store the
   exact instruction (base64, up to 20000 characters, a cut is marked) besides
   the readable copy. The review commit always uses git's `whitespace`
   cleanup, whatever `commit.cleanup` says (trailing spaces trimmed, runs of

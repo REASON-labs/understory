@@ -291,6 +291,33 @@ function ModeLine({ status }: { status: DreamStatus }) {
 /** Progress of "Redo all conflicting": which redos archived their original, which had already landed, which failed. */
 type RedoAllState = { done: number; total: number; failed: string[]; archived: string[]; landed: string[]; running: boolean };
 
+/**
+ * Edit and redo: the last text typed per proposal id, for this page session,
+ * so a refused or cancelled edit reopens with it rather than the stored text.
+ */
+const editedText = new Map<string, string>();
+
+/** Redo refusals after which an edit box stays open with its text: a retry, or a fix to the text, can still work. */
+const KEEP_EDIT_OPEN = new Set(["busy", "failed", "error", "nothing_to_change", "too_long", "forgotten", "no_instruction"]);
+
+/** The longest instruction a proposal stores whole (core INSTRUCTION_CAP). */
+const INSTRUCTION_MAX = 20000;
+
+/**
+ * The readable instruction in a proposal's summary: the text after its first
+ * "Instruction:" heading (the same pattern core reads), without a trailing
+ * tail-shaped block (Redo-Of/Redo-Root, Instruction-Base64, Instruction-End
+ * lines) that did not verify. "" if there is no heading.
+ */
+function readableInstruction(summary: string): string {
+  const m = /(^|\n\n)Instruction:\n/.exec(summary);
+  if (!m) return "";
+  return summary
+    .slice(m.index + m[0].length)
+    .replace(/\n\n(?:Redo-Of: \S+\n(?:Redo-Root: \S+\n)?)?Instruction-Base64: [A-Za-z0-9+/=]*\nInstruction-End: [^\n]*\s*$/, "")
+    .trim();
+}
+
 /** Redo refusals that another try cannot change: the Redo button is not offered again. */
 const FINAL_REDO_REFUSALS = new Set([
   "not_found",
@@ -305,7 +332,7 @@ const FINAL_REDO_REFUSALS = new Set([
 
 type Outcome =
   | { kind: "accepted"; result: Extract<AcceptResult, { ok: true }> }
-  | { kind: "error"; text: string; conflicts?: string[]; conflict?: boolean }
+  | { kind: "error"; text: string; conflicts?: string[]; conflict?: boolean; editable?: boolean }
   | { kind: "redone"; id: string; landed?: boolean };
 
 function conflictText(review: DreamReview): string {
@@ -376,6 +403,9 @@ function ReviewCard({
     if (batchConflicts) setOutcome({ kind: "error", text: conflictText(review), conflicts: batchConflicts, conflict: true });
   }, [batchConflicts, review.kind]);
 
+  /** Edit and redo: the instruction being edited, or null when the box is closed. */
+  const [editing, setEditing] = useState<string | null>(null);
+
   const redo = async () => {
     if (
       !window.confirm(
@@ -383,10 +413,28 @@ function ReviewCard({
       )
     )
       return;
+    await runRedo();
+  };
+
+  const editAndRedo = async () => {
+    if (editing === null || !editing.trim()) return;
+    if (
+      !window.confirm(
+        "Run the instruction as you edited it on your current notes? It lands as a new proposal for you to accept (it stores your text whole), and this one is archived. Nothing is applied directly."
+      )
+    )
+      return;
+    await runRedo(editing);
+  };
+
+  /** Redo, with `instruction` replacing a stored one that may be cut or is missing (Edit and redo). */
+  const runRedo = async (instruction?: string) => {
     setBusy(true);
     try {
-      const result = await api.redoReview(review.id, review.sha);
+      const result = await api.redoReview(review.id, review.sha, instruction);
       if (result.ok) {
+        setEditing(null);
+        editedText.delete(review.id); // redone: this proposal is archived
         setOutcome({ kind: "redone", id: result.id, landed: result.landed === true });
         onChanged();
       } else {
@@ -398,7 +446,15 @@ function ReviewCard({
           conflicts,
           // Offer Redo again only when another try could work, not after a final refusal.
           conflict: !FINAL_REDO_REFUSALS.has(result.reason),
+          // A stored instruction that may be cut or is missing: offer Edit and redo
+          // (and keep it offered while an edited one is refused, e.g. too long).
+          editable:
+            result.reason === "truncated" ||
+            result.reason === "no_instruction" ||
+            (instruction !== undefined && (result.reason === "too_long" || result.reason === "forgotten")),
         });
+        // Keep the edit box (and its text) while another try can work; close it after a final refusal.
+        if (instruction !== undefined && !KEEP_EDIT_OPEN.has(result.reason)) setEditing(null);
         // Not the review shown, or merged already: reload so the card shows what is there now.
         if (result.reason === "changed" || result.reason === "already_merged") onChanged();
       }
@@ -562,6 +618,48 @@ function ReviewCard({
                 ))}
               </ul>
             )}
+            {outcome.editable && editing === null && review.kind === "proposal" && (
+              <button
+                onClick={() => setEditing(editedText.get(review.id) ?? readableInstruction(review.summary))}
+                disabled={busy}
+                className="mt-2 block rounded-lg border border-amber-700 px-3 py-1.5 text-sm text-amber-200 hover:bg-amber-950/60 disabled:opacity-50"
+              >
+                Edit and redo
+              </button>
+            )}
+          </div>
+        )}
+        {editing !== null && (
+          <div className="mt-3 rounded-lg border border-amber-800 bg-amber-950/30 p-3 text-sm text-amber-100">
+            <p className="text-xs text-amber-200/90">
+              This is the instruction as this proposal stored it. It may be cut short (older proposals kept only the first
+              2000 characters) or be missing: check it and complete it before you redo. Your text is run on your current notes
+              and stored whole in the new proposal.
+            </p>
+            <textarea
+              value={editing}
+              onChange={(e) => {
+                editedText.set(review.id, e.target.value);
+                setEditing(e.target.value);
+              }}
+              rows={10}
+              className="mt-2 w-full rounded-lg border border-zinc-700 bg-zinc-950 p-2 font-mono text-xs text-zinc-100"
+            />
+            <div className="mt-2 flex items-center gap-3">
+              <span className={`flex-1 text-xs ${editing.trim().length > INSTRUCTION_MAX ? "text-red-300" : "text-zinc-500"}`}>
+                {editing.trim().length} / {INSTRUCTION_MAX} characters
+              </span>
+              <button onClick={() => setEditing(null)} disabled={busy} className="text-xs text-zinc-400 underline hover:text-zinc-200">
+                Cancel
+              </button>
+              <button
+                onClick={editAndRedo}
+                disabled={busy || !editing.trim() || editing.trim().length > INSTRUCTION_MAX}
+                className="rounded-lg border border-amber-700 px-3 py-1.5 text-sm text-amber-200 hover:bg-amber-950/60 disabled:opacity-50"
+              >
+                {busy ? "Working…" : "Redo with this instruction"}
+              </button>
+            </div>
           </div>
         )}
       </div>

@@ -162,20 +162,36 @@ export function dreamRouter(kb: KnowledgeBase, label: string | null = null): Rou
    * missing or possibly cut instruction, already running, nothing to change,
    * or obsolete: the original was accepted or rejected meanwhile and the redo
    * was discarded). An approval route.
+   * Optional body {"instruction": "..."} (Edit and redo): only for a proposal
+   * whose stored instruction may be cut or is missing (409 not_editable
+   * otherwise); empty is 409 no_instruction, over 20000 characters 400 too_long.
    */
   router.post("/dream/reviews/:id/redo", express.json(), async (req, res) => {
     const r = reviews();
     if (!r) return void res.status(404).json({ ok: false, reason: "not_found" });
     const sha = bodySha(req.body);
     if (sha === null) return void res.status(400).json(BAD_SHA);
+    // Edit and redo: an optional {"instruction": "..."} replaces a stored
+    // instruction that may be cut or is missing (core refuses it otherwise).
+    const instruction = (req.body as { instruction?: unknown } | undefined)?.instruction;
+    if (instruction !== undefined && typeof instruction !== "string") {
+      return void res.status(400).json({ ok: false, reason: "bad_request", error: "instruction must be a string" });
+    }
     const result = await r.redo(
       req.params.id,
-      (instruction, redoOf, redoRoot) => proposeMutation(kb, instruction, { redoOf, redoRoot }),
-      sha
+      (text, redoOf, redoRoot) => proposeMutation(kb, text, { redoOf, redoRoot }),
+      sha,
+      instruction
     );
     if (result.ok) return void res.json(result);
     const status =
-      result.reason === "not_found" ? 404 : result.reason === "error" || result.reason === "failed" ? 500 : 409;
+      result.reason === "not_found"
+        ? 404
+        : result.reason === "too_long"
+          ? 400
+          : result.reason === "error" || result.reason === "failed"
+            ? 500
+            : 409;
     res.status(status).json(result);
   });
 
