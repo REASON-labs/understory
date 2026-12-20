@@ -188,9 +188,37 @@ function proposalTail(
   return { index: m.index, redoOf: m[1], redoRoot: m[1] ? m[2] ?? m[1] : undefined, instruction, complete: m[4].trim() === "complete" };
 }
 
-/** Every original a redo stands in for: the one it redoes and the first of its chain. */
-function chainIds(t: { redoOf?: string; redoRoot?: string } | null | undefined): string[] {
-  return t?.redoOf ? [...new Set([t.redoOf, t.redoRoot ?? t.redoOf])] : [];
+/**
+ * A proposal's family: the first original of its redo chain (Redo-Root), or
+ * its own id when it is not a redo. Every proposal of one family runs the
+ * same instruction, so at most one of them may ever land.
+ */
+function familyOf(id: string, t: { redoOf?: string; redoRoot?: string } | null | undefined): string {
+  return t?.redoOf ? t.redoRoot ?? t.redoOf : id;
+}
+
+/** Whether pending proposal `a` is newer than `b` (see Families): author time, then id, then sha. */
+function newer(a: { id: string; at: number; sha: string }, b: { id: string; at: number; sha: string }): boolean {
+  if (a.at !== b.at) return a.at > b.at;
+  const byId = idOrder(a.id, b.id);
+  return byId !== 0 ? byId > 0 : a.sha > b.sha;
+}
+
+/**
+ * Why a pending proposal may not be accepted or redone, by family: a
+ * proposal of its family was already merged (`by` = that merge's commit), or
+ * a newer pending one stands in for it (`by` = its id). Null when it may.
+ */
+function blockedBy(
+  id: string,
+  f: { family: Map<string, string>; newest: Map<string, string>; merged: Map<string, string> }
+): { by: string; merged: boolean } | null {
+  const fam = f.family.get(id);
+  if (fam === undefined) return null; // a dream, or not pending
+  const landed = f.merged.get(fam);
+  if (landed) return { by: landed.slice(0, 8), merged: true };
+  const newest = f.newest.get(fam);
+  return newest && newest !== id ? { by: newest, merged: false } : null;
 }
 
 /**
@@ -297,13 +325,19 @@ export type RedoResult =
 export type Proposer = (instruction: string, redoOf: string, redoRoot: string) => Promise<ProposalResult>;
 
 /**
- * Which originals are stood in for by a redo, from the redo commits
- * themselves (Redo-Of and Redo-Root, so a whole chain is covered): pending
- * (original -> pending review id) and merged into the live memory
- * (original -> the redo's commit).
+ * Proposals by family (see familyOf), from the commits themselves, so it
+ * holds whatever happened to the branches since (restores, crashes):
+ * - merged: family -> a commit in the live history that merged a proposal of
+ *   it. Then no other proposal of that family may land or be redone.
+ * - newest: family -> its newest pending proposal, the only one that may be
+ *   accepted or redone. Newest by the review commit's author time (a redo is
+ *   always made after the proposal it redoes, and restoring or a crash keeps
+ *   the commit, so its time), then by id (stamp, then -n), then by sha.
+ * - family: pending proposal id -> its family.
  */
-interface RedoLinks {
-  pending: Map<string, string>;
+interface Families {
+  family: Map<string, string>;
+  newest: Map<string, string>;
   merged: Map<string, string>;
 }
 
@@ -384,33 +418,35 @@ export class DreamReviews {
     }
     const pendingIds = new Set(reviews.map((r) => r.id));
     for (const r of reviews) if (r.redoOf) r.redoOfPending = pendingIds.has(r.redoOf);
-    // The links are written in the redo commits themselves: authoritative,
-    // whatever happened to the originals since (restored by hand, a crash).
-    // Pending and merged redos, whole chains (Redo-Of and Redo-Root).
-    const links = await this.redoLinks();
+    // One instruction lands at most once: by family (see Families).
+    const families = await this.families();
     for (const r of reviews) {
-      if (r.kind !== "proposal") continue;
-      const pendingBy = links.pending.get(r.id);
-      const mergedBy = links.merged.get(r.id);
-      // A merged leftover branch is not pending (see above): fall through to merged.
-      if (pendingBy && pendingIds.has(pendingBy)) r.replacedBy = pendingBy;
-      else if (mergedBy) Object.assign(r, { replacedBy: mergedBy.slice(0, 8), replacedMerged: true });
+      const block = blockedBy(r.id, families);
+      if (block?.merged) Object.assign(r, { replacedBy: block.by, replacedMerged: true });
+      else if (block) r.replacedBy = block.by;
     }
     return reviews;
   }
 
   /**
-   * Every original a redo stands in for (see RedoLinks): three git calls in
-   * all (the branch list, one log of their tip commits, one log of HEAD's
-   * history), whatever the number of reviews. Records are split on NUL,
-   * which no commit message holds.
+   * Pending and merged proposals by family (see Families). A few git calls
+   * (the branch list, one log of their tips, two greps of the live history
+   * and one log of the merged tips), whatever the number of reviews. Records
+   * are split on NUL, which no commit message holds.
    */
-  private async redoLinks(): Promise<RedoLinks> {
-    const pending = new Map<string, string>();
+  private async families(): Promise<Families> {
+    const family = new Map<string, string>();
+    const newest = new Map<string, string>();
     const merged = new Map<string, string>();
+    const records = (out: string) =>
+      out
+        .split("\0")
+        .map((rec) => rec.replace(/^\n+/, "").split("\n"))
+        .filter((lines) => lines[0]?.trim());
+    const isProposal = (subject: string | undefined) => !!subject?.trim().startsWith(PROPOSAL_TITLE_PREFIX);
+
     const refs = await this.git.raw([
       "for-each-ref",
-      "--sort=creatordate",
       "--format=%(objectname) %(refname)",
       // Not a merged leftover (a crash before its branch was deleted): not pending.
       "--no-merged=HEAD",
@@ -422,29 +458,58 @@ export class DreamReviews {
       const id = ref.slice(`refs/heads/${DREAM_BRANCH_PREFIX}`.length);
       if (ID_PATTERN.test(id)) idsBySha.set(sha, [...(idsBySha.get(sha) ?? []), id]);
     }
-    const each = (out: string, add: (hash: string, chain: string[]) => void) => {
-      for (const rec of out.split("\0")) {
-        const [hash, subject, ...rest] = rec.replace(/^\n+/, "").split("\n");
-        if (!hash || !subject?.trim().startsWith(PROPOSAL_TITLE_PREFIX)) continue;
-        add(hash.trim(), chainIds(proposalTail(rest.join("\n").trim())));
-      }
-    };
     if (idsBySha.size > 0) {
-      const tips = await this.git.raw(["log", "--no-walk=unsorted", "-z", "--format=%H%n%s%n%B", ...idsBySha.keys()]);
-      each(tips, (hash, chain) => {
-        for (const id of idsBySha.get(hash) ?? []) {
-          for (const original of chain) if (original !== id && !pending.has(original)) pending.set(original, id);
+      const tips = await this.git.raw(["log", "--no-walk=unsorted", "-z", "--format=%H%n%at%n%s%n%B", ...idsBySha.keys()]);
+      const best = new Map<string, { id: string; at: number; sha: string }>();
+      for (const [hash, at, subject, ...rest] of records(tips)) {
+        if (!isProposal(subject)) continue;
+        const sha = hash.trim();
+        const tail = proposalTail(rest.join("\n").trim());
+        for (const id of idsBySha.get(sha) ?? []) {
+          const fam = familyOf(id, tail);
+          family.set(id, fam);
+          const me = { id, at: Number(at) || 0, sha };
+          const cur = best.get(fam);
+          if (!cur || newer(me, cur)) best.set(fam, me);
         }
-      });
+      }
+      for (const [fam, b] of best) newest.set(fam, b.id);
     }
-    // Accept merges with --no-ff, so a merged redo's own commit stays reachable.
-    const history = await this.git
-      .raw(["log", "HEAD", "-z", "-E", "--grep=^Redo-Of: ", "--format=%H%n%s%n%B"])
+
+    // Merged: any redo commit in the live history (accept merges with
+    // --no-ff, so it stays reachable, however it was merged)...
+    const redos = await this.git
+      .raw(["log", "HEAD", "-z", "-E", "--grep=^Redo-(Of|Root): ", "--format=%H%n%s%n%B"])
       .catch(() => "");
-    each(history, (hash, chain) => {
-      for (const original of chain) if (!merged.has(original)) merged.set(original, hash);
-    });
-    return { pending, merged };
+    for (const [hash, subject, ...rest] of records(redos)) {
+      if (!isProposal(subject)) continue;
+      const tail = proposalTail(rest.join("\n").trim());
+      if (tail?.redoOf) {
+        const fam = familyOf("", tail);
+        if (!merged.has(fam)) merged.set(fam, hash.trim());
+      }
+    }
+    // ...and any proposal accept merged (its merge commit names the branch,
+    // so an original, which records no id of its own, counts too).
+    const merges = await this.git
+      .raw(["log", "HEAD", "--merges", "-z", "-E", `--grep=^${DREAM_COMMIT_PREFIX} accept ${DREAM_BRANCH_PREFIX}`, "--format=%H%n%P%n%s"])
+      .catch(() => "");
+    const byTip = new Map<string, { merge: string; id: string }>();
+    for (const [hash, parents, subject] of records(merges)) {
+      const m = new RegExp(`^${DREAM_COMMIT_PREFIX} accept ${DREAM_BRANCH_PREFIX}(\\S+) \\(`).exec(subject?.trim() ?? "");
+      const tip = parents?.trim().split(" ")[1];
+      if (m && tip && !byTip.has(tip)) byTip.set(tip, { merge: hash.trim(), id: m[1] });
+    }
+    if (byTip.size > 0) {
+      const tips = await this.git.raw(["log", "--no-walk=unsorted", "-z", "--format=%H%n%s%n%B", ...byTip.keys()]).catch(() => "");
+      for (const [hash, subject, ...rest] of records(tips)) {
+        const hit = byTip.get(hash.trim());
+        if (!hit || !isProposal(subject)) continue;
+        const fam = familyOf(hit.id, proposalTail(rest.join("\n").trim()));
+        if (!merged.has(fam)) merged.set(fam, hit.merge);
+      }
+    }
+    return { family, newest, merged };
   }
 
   /** The review's tip commit, or "" when there is no such branch. */
@@ -524,23 +589,21 @@ export class DreamReviews {
       if (!(await this.exists(id))) return { ok: false, reason: "not_found" } as const;
       const settled = await this.settled(id, expectedSha);
       if (settled) return { ok: false, ...settled } as const;
-      const links = await this.redoLinks();
-      const by = links.pending.get(id);
-      if (by) {
+      const block = blockedBy(id, await this.families());
+      if (block && !block.merged) {
         return {
           ok: false,
           reason: "replaced",
-          by,
-          message: `Not merged: proposal ${by} redoes this one and is pending, so merging both would apply it twice. Check ${by}, then reject this one.`,
+          by: block.by,
+          message: `Not merged: proposal ${block.by} is a newer redo of the same instruction and is pending, so merging both would apply it twice. Check ${block.by}, then reject this one.`,
         } as const;
       }
-      const landed = links.merged.get(id);
-      if (landed) {
+      if (block) {
         return {
           ok: false,
           reason: "replaced",
-          by: landed.slice(0, 8),
-          message: `Not merged: a redo of this proposal (commit ${landed.slice(0, 8)}) was already accepted, so merging this too would apply it twice. Reject this one.`,
+          by: block.by,
+          message: `Not merged: a redo of this instruction (commit ${block.by}) was already accepted, so merging this too would apply it twice. Reject this one.`,
         } as const;
       }
       const branch = DREAM_BRANCH_PREFIX + id;
@@ -848,8 +911,8 @@ export class DreamReviews {
     const pending = new Map((await this.list()).map((r) => [r.id, r]));
     const wanted = [...new Set(ids)].sort(idOrder);
     const results: AcceptAllItem[] = [];
-    /** Originals whose redo this batch merged: never merged after it. */
-    const landedRedoOf = new Map<string, string>();
+    /** Families (see familyOf) this batch merged a proposal of: no other of them after it. */
+    const landedFamily = new Map<string, string>();
     for (const id of wanted) {
       const r = pending.get(id);
       if (!r) {
@@ -857,9 +920,10 @@ export class DreamReviews {
         continue;
       }
       const who = { id, kind: r.kind, title: r.title };
-      const redoneBy = landedRedoOf.get(id);
+      const fam = r.kind === "proposal" ? familyOf(r.id, r) : undefined;
+      const redoneBy = fam === undefined ? undefined : landedFamily.get(fam);
       if (redoneBy) {
-        results.push({ ...who, status: "skipped", message: `its redo ${redoneBy} was merged in this batch; reject this` });
+        results.push({ ...who, status: "skipped", message: `${redoneBy}, of the same instruction, was merged in this batch; reject this` });
         continue;
       }
       let res: AcceptResult;
@@ -870,7 +934,7 @@ export class DreamReviews {
       }
       if (res.ok) {
         results.push({ ...who, status: "accepted", commit: res.commit, filesChanged: res.filesChanged });
-        for (const original of chainIds(r)) landedRedoOf.set(original, id);
+        if (fam !== undefined) landedFamily.set(fam, id);
       }
       else if (res.reason === "conflict") results.push({ ...who, status: "conflict", conflicts: res.conflicts });
       else if (res.reason === "forgotten") results.push({ ...who, status: "forgotten", files: res.files, message: res.message });
@@ -926,21 +990,19 @@ export class DreamReviews {
             message: "Only an agent proposal can be redone. Reject this dream; the next dream runs against your current notes.",
           };
         }
-        const links = await this.redoLinks();
-        const by = links.pending.get(id);
-        if (by) {
+        const block = blockedBy(id, await this.families());
+        if (block && !block.merged) {
           return {
             ok: false,
             reason: "already_redone",
-            message: `Proposal ${by} already redoes this one and is pending. Check it, then reject this one.`,
+            message: `Proposal ${block.by} is a newer redo of the same instruction and is pending. Check it, then reject this one.`,
           };
         }
-        const landed = links.merged.get(id);
-        if (landed) {
+        if (block) {
           return {
             ok: false,
             reason: "already_redone",
-            message: `A redo of this proposal (commit ${landed.slice(0, 8)}) was already accepted. Reject this one.`,
+            message: `A redo of this instruction (commit ${block.by}) was already accepted. Reject this one.`,
           };
         }
         const body = (await this.git.raw(["log", "-1", "--format=%b", `refs/heads/${review.branch}`])).trim();
@@ -994,9 +1056,10 @@ export class DreamReviews {
         // Still the same original? (A branch of that name could be a newer review.)
         const now = (await this.git.raw(["rev-parse", "--verify", "--quiet", `refs/heads/${DREAM_BRANCH_PREFIX}${id}`]).catch(() => "")).trim();
         const freshTip = await this.tip(fresh.id);
+        const freshMerged = !freshTip && (await this.mergedReview(fresh.id));
         if (now !== checked.sha || fresh.id === id) {
           // The redo itself may already have landed (accepted, and the original rejected).
-          if (!freshTip && (await this.redoLinks()).merged.has(id)) {
+          if (freshMerged) {
             return { ok: true, id: fresh.id, branch: fresh.branch, redoOf: id, landed: true };
           }
           const dropped = await this.dropFresh(fresh.id, freshTip);
@@ -1005,6 +1068,14 @@ export class DreamReviews {
             ok: false,
             reason: "obsolete",
             message: "The original was accepted or rejected while the redo ran, so the redo was discarded.",
+          };
+        }
+        if (!freshTip && !freshMerged) {
+          // The new proposal was rejected before this step: keep the original.
+          return {
+            ok: false,
+            reason: "obsolete",
+            message: "The new proposal was rejected before the redo finished, so the original is kept as it was.",
           };
         }
         const archived = REPLACED_REF_PREFIX + id;
@@ -1020,7 +1091,7 @@ export class DreamReviews {
           const why = (err as Error).message;
           // The redo may have been accepted already (it was pending from the
           // moment it was made): say so, never "discarded".
-          if (!freshTip && (await this.redoLinks()).merged.has(id)) {
+          if (freshMerged) {
             return {
               ok: false,
               reason: "error",
@@ -1042,6 +1113,14 @@ export class DreamReviews {
     } finally {
       redoing.delete(key);
     }
+  }
+
+  /** Whether accept merged review `id` into the live history (its merge commit names the branch). */
+  private async mergedReview(id: string): Promise<boolean> {
+    const out = await this.git
+      .raw(["log", "HEAD", "--merges", "-1", "--format=%H", "-F", `--grep=${DREAM_COMMIT_PREFIX} accept ${DREAM_BRANCH_PREFIX}${id} (`])
+      .catch(() => "");
+    return out.trim() !== "";
   }
 
   /**
@@ -1080,13 +1159,15 @@ export class DreamReviews {
   /**
    * Discard a review. Returns false when there is no such review, "changed"
    * when `expectedSha` is given and the review's tip is another commit
-   * (nothing deleted).
+   * (nothing deleted), "already_merged" for a merged leftover branch (it is
+   * removed, see settled()).
    */
-  async reject(id: string, expectedSha?: string): Promise<boolean | "changed"> {
+  async reject(id: string, expectedSha?: string): Promise<boolean | "changed" | "already_merged"> {
     return this.kb.withWriteLock(async () => {
       if (!(await this.exists(id))) return false;
+      const settled = await this.settled(id, expectedSha);
+      if (settled) return settled.reason;
       const tip = await this.tip(id);
-      if (expectedSha && tip !== expectedSha) return "changed";
       await this.git.raw(["update-ref", "-d", `refs/heads/${DREAM_BRANCH_PREFIX}${id}`, tip]);
       return true;
     });
@@ -1295,7 +1376,11 @@ async function createFreeBranch(git: SimpleGit, head: string): Promise<string> {
     const name = `${DREAM_BRANCH_PREFIX}${stamp}${n === 1 ? "" : `-${n}`}`;
     if (await refExists(git, `refs/heads/${name}`)) continue;
     // Ids are never reused: not by a deleted review's archived original either.
-    if (await refExists(git, REPLACED_REF_PREFIX + name.slice(DREAM_BRANCH_PREFIX.length))) continue;
+    const id = name.slice(DREAM_BRANCH_PREFIX.length);
+    if (await refExists(git, REPLACED_REF_PREFIX + id)) continue;
+    // Nor an id a family is known by (see familyOf): one a merge commit
+    // names, or a redo's Redo-Of/Redo-Root, live, pending or archived.
+    if (await idNamed(git, id)) continue;
     try {
       await git.raw(["branch", name, head]);
       return name;
@@ -1305,6 +1390,23 @@ async function createFreeBranch(git: SimpleGit, head: string): Promise<string> {
     }
   }
   throw new Error("could not find a free review branch name");
+}
+
+/** Whether any commit in the live history, a review branch or an archived original names review `id`. */
+async function idNamed(git: SimpleGit, id: string): Promise<boolean> {
+  const out = await git
+    .raw([
+      "log",
+      "-1",
+      "--format=%H",
+      "-E",
+      `--grep=^(Redo-(Of|Root): ${id}$|${DREAM_COMMIT_PREFIX} accept ${DREAM_BRANCH_PREFIX}${id} \\()`,
+      "HEAD",
+      `--glob=refs/heads/${DREAM_BRANCH_PREFIX}*`,
+      `--glob=${REPLACED_REF_PREFIX}*`,
+    ])
+    .catch(() => "");
+  return out.trim() !== "";
 }
 
 /**

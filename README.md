@@ -589,27 +589,29 @@ is merged or run again.
   pending reviews: once the new proposal exists, the original is archived:
   its branch moves to `refs/thelibrary/replaced/<id>`, so it is no longer
   listed or acceptable, but nothing is lost. `GET /api/dream/replaced` lists
-  the archived originals (read-only; any token that can read). Restoring one
-  is only useful once no redo of it is pending or accepted anywhere down its
-  chain (every redo in the chain was **rejected**): then
+  the archived originals (read-only; any token that can read).
+  One instruction lands at most once, by **family**: a proposal's family is
+  the first original of its redo chain (each redo's commit records
+  `Redo-Of: <id>`, the proposal it redid, and `Redo-Root: <id>`, the first
+  original; a redo of a redo keeps the same root; both are checked against
+  the stored instruction), or its own id when it is not a redo. Once any
+  proposal of a family was accepted (its commit or its accept merge is in the
+  live history), every other proposal of that family is refused: Accept
+  answers `409` `replaced`, Merge all skips it, Redo refuses, and the UI says
+  "A redo of this (commit …) was already accepted: Reject this". While
+  several proposals of one family are pending (a restore, or a crash
+  mid-redo), only the newest may be accepted or redone (newest by its commit's
+  author time, then by id); each older one is marked `replacedBy` the newest
+  and refused the same way, and the UI shows "Replaced by …: check it, then
+  Reject this" with no Accept or Redo. This holds for chains of any length.
+  So restoring an archived original with
   `git -C <bundle> branch dream/<id> refs/thelibrary/replaced/<id> && git -C <bundle> update-ref -d refs/thelibrary/replaced/<id>`
-  brings it back as a pending review. While any redo in its chain is pending,
-  or once one was accepted, a restored original cannot be accepted (see below).
-  The link is in each redo's own commit: `Redo-Of: <id>` (the proposal it
-  redid) and `Redo-Root: <id>` (the first original of the chain; a redo of a
-  redo keeps the same root). Both are checked against the stored instruction.
-  While a pending proposal names a pending one in either line (a restore done
-  too early, or a crash mid-redo, also across a chain A, B, C), that one is
-  marked `replacedBy`, Accept refuses it (`409`, `replaced`),
-  Merge all skips it, and it cannot be redone again; the web UI shows
-  "Replaced by …: check it, then Reject this" with no Accept or Redo. The same
-  holds once a redo of it was accepted (its commit, with that `redoOf`, is in
-  the live history; for example after a crash mid-redo, or a restore after
-  accepting the redo): Accept refuses (`409`, `replaced`), Merge all skips it,
-  Redo refuses, and the UI says "A redo of this (commit …) was already
-  accepted: Reject this". A redo of a redo is refused (`409`,
-  `original_pending`) while its own original is still pending: reject the
-  original first (or accept this one). If the
+  brings it back as an acceptable review only when no proposal of its family
+  was accepted and none newer is pending (every later redo was **rejected**).
+  A redo of a redo is also refused (`409`, `original_pending`) while its own
+  original is still pending (a crash before archiving): reject the original
+  first (or accept this one), so a crash's leftover is settled before the
+  chain grows. If the
   archive step fails (for example the ref already exists), the new proposal is
   discarded and the original kept.
   If the original is accepted or rejected while the redo runs, the new
@@ -632,9 +634,9 @@ is merged or run again.
   original's archive ref behind; it cannot be accepted if it cites or mentions
   the forgotten source, and you can delete it by hand with
   `git -C <bundle> update-ref -d refs/thelibrary/replaced/<id>`.
-  If you reject a redo in the moment before the redo finishes, the original is
-  still archived (neither is pending); nothing is lost: restore it with the
-  `git branch` recipe above.
+  If the new proposal is rejected before the redo finishes, the original is
+  kept as it was (`409`, `obsolete`); rejected after, the original stays
+  archived: restore it with the `git branch` recipe above.
   A redo is pending from the moment it is made, before its original is
   archived; if it is accepted in that moment and archiving then fails, redo
   answers `error` saying the redo was already accepted (never "discarded"),
@@ -643,8 +645,13 @@ is merged or run again.
   instruction that itself ended in a complete, self-consistent tail reads as
   a new-format one (a redo link, or a shorter instruction for Redo). New
   proposals always end in their own tail, so this cannot happen to them.
-  Undoing an accepted redo (dream undo) does not unblock its originals: the
-  redo's commit stays in history, so they still read as "already accepted".
+  For a legacy proposal Redo reads the instruction after the first
+  `Instruction:` heading, so a summary that itself contains such a heading
+  can make Redo run the wrong text (check the new proposal before accepting).
+  Only merges made by Accept (or a redo's own commit) mark a family as
+  accepted; an original merged by hand with plain `git merge` does not.
+  Undoing an accepted proposal (dream undo) does not unblock its family: the
+  merged commit stays in history, so it still reads as "already accepted".
   Re-send the instruction by hand if you want it again.
 - Merge all and Redo are approval routes, like Accept.
 - The dream's trace is kept in the live `.traces/` either way.

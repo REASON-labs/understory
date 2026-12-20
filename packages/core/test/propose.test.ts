@@ -485,6 +485,78 @@ describe("redo a proposal on current notes", () => {
     expect(await exists("billing-c.md")).toBe(true);
   });
 
+  /** A real chain A -> B -> C -> D (each Redo-Of its parent, Redo-Root A); only D is pending. */
+  async function chain4() {
+    const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    const reviews = new DreamReviews(kb);
+    const b = await reviews.redo(a, proposer(writes("/billing-b.md")).fn);
+    if (!b.ok) throw new Error(JSON.stringify(b));
+    const c = await reviews.redo(b.id, proposer(writes("/billing-c.md")).fn);
+    if (!c.ok) throw new Error(JSON.stringify(c));
+    const d = await reviews.redo(c.id, proposer(writes("/billing-d.md")).fn);
+    if (!d.ok) throw new Error(JSON.stringify(d));
+    return { reviews, a, b: b.id, c: c.id, d: d.id };
+  }
+
+  it("chain of 4: the middle (B), restored after the last redo (D) was accepted, cannot be accepted", async () => {
+    const { reviews, b, d } = await chain4();
+    expect((await reviews.accept(d)).ok).toBe(true);
+    restore(b);
+    expect((await reviews.list()).find((r) => r.id === b)).toMatchObject({ replacedMerged: true });
+    expect(await reviews.accept(b)).toMatchObject({ ok: false, reason: "replaced" });
+    expect((await reviews.acceptAll([b])).results).toMatchObject([{ id: b, status: "skipped" }]);
+    expect(await reviews.redo(b, proposer(writes("/billing-e.md")).fn)).toMatchObject({ ok: false, reason: "already_redone" });
+    expect(await exists("billing-b.md")).toBe(false);
+  });
+
+  it("chain of 4: B restored while D is pending is marked and skipped by Merge all", async () => {
+    const { reviews, b, d } = await chain4();
+    restore(b);
+    expect((await reviews.list()).find((r) => r.id === b)).toMatchObject({ replacedBy: d });
+    expect(await reviews.accept(b)).toMatchObject({ ok: false, reason: "replaced", by: d });
+    expect((await reviews.acceptAll([b, d])).results).toMatchObject([
+      { id: b, status: "skipped" },
+      { id: d, status: "accepted" },
+    ]);
+    expect(await exists("billing-b.md")).toBe(false);
+    expect(await exists("billing-d.md")).toBe(true);
+  });
+
+  it("chain of 4: B restored while D is pending cannot be redone (would fork the chain)", async () => {
+    const { reviews, b, d } = await chain4();
+    restore(b);
+    const p = proposer(writes("/billing-e.md"));
+    expect(await reviews.redo(b, p.fn)).toMatchObject({ ok: false, reason: "already_redone" });
+    expect(p.asked).toEqual([]);
+    expect((await reviews.list()).map((r) => r.id).sort()).toEqual([b, d].sort());
+  });
+
+  it("keeps the original when the new proposal is rejected before the redo finishes", async () => {
+    const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    const reviews = new DreamReviews(kb);
+    const rejecting = async (instruction: string, redoOf: string, redoRoot?: string) => {
+      const made = await proposeMutation(kb, instruction, { redoOf, redoRoot }, writes("/billing-2.md"));
+      expect(await reviews.reject(made.review!.id)).toBe(true);
+      return made;
+    };
+
+    expect(await reviews.redo(a, rejecting)).toMatchObject({ ok: false, reason: "obsolete" });
+    expect(branches()).toEqual([`dream/${a}`]);
+    expect(refExists(`refs/thelibrary/replaced/${a}`)).toBe(false);
+    expect((await reviews.accept(a)).ok).toBe(true);
+  });
+
+  it("reject of a merged leftover branch answers already_merged and removes it", async () => {
+    const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    const reviews = new DreamReviews(kb);
+    const tip = sha(`refs/heads/dream/${a}`);
+    expect((await reviews.accept(a)).ok).toBe(true);
+    execFileSync("git", ["-C", root, "branch", `dream/${a}`, tip]);
+
+    expect(await reviews.reject(a)).toBe("already_merged");
+    expect(branches()).toEqual([]);
+  });
+
   it("S3: the first original of a chain, restored after the last redo was accepted, cannot be accepted", async () => {
     const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
     const reviews = new DreamReviews(kb);

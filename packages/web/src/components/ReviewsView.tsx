@@ -21,6 +21,8 @@ export function ReviewsView({
   onNavigate: (path: string) => void;
 }) {
   const [batch, setBatch] = useState<AcceptAllItem[] | null>(null);
+  /** The tip commit of each review Merge all was sent (results are matched to cards by it, not by id). */
+  const [batchShas, setBatchShas] = useState<Record<string, string>>({});
   const [batchError, setBatchError] = useState<string | null>(null);
   const [merging, setMerging] = useState(false);
   /** Progress and results of "Redo all conflicting". */
@@ -30,17 +32,24 @@ export function ReviewsView({
 
   if (!status) return <p className="p-6 text-sm text-zinc-500">Loading…</p>;
 
-  const pendingIds = new Set(status.reviews.map((r) => r.id));
-  /** Conflicts Merge all found, for reviews still pending. */
+  /** A review's identity on screen: its tip commit (an id can be reused by a later review), or its id from older servers. */
+  const cardKey = (r: DreamReview) => r.sha ?? r.id;
+  const pendingKeys = new Set(status.reviews.map(cardKey));
+  /** Conflicts Merge all found, for reviews still pending, by the commit that was merged (not the id). */
   const batchConflicts = new Map(
-    (batch ?? []).flatMap((b) => (b.status === "conflict" && pendingIds.has(b.id) ? [[b.id, b.conflicts] as const] : []))
+    (batch ?? []).flatMap((b) => {
+      const key = batchShas[b.id] ?? b.id;
+      return b.status === "conflict" && pendingKeys.has(key) ? [[key, b.conflicts] as const] : [];
+    })
   );
-  const redoable = status.reviews.filter((r) => r.kind === "proposal" && !r.replacedBy && batchConflicts.has(r.id));
+  const redoable = status.reviews.filter((r) => r.kind === "proposal" && !r.replacedBy && batchConflicts.has(cardKey(r)));
+  /** Merge all offers only what it could merge: a review replaced by a redo is always skipped. */
+  const mergeable = status.reviews.filter((r) => !r.replacedBy);
 
   const mergeAll = async () => {
     // Only what is on screen: a review that arrives after this is not merged unseen.
-    const ids = status.reviews.map((r) => r.id);
-    const shas = Object.fromEntries(status.reviews.filter((r) => r.sha).map((r) => [r.id, r.sha!]));
+    const ids = mergeable.map((r) => r.id);
+    const shas = Object.fromEntries(mergeable.filter((r) => r.sha).map((r) => [r.id, r.sha!]));
     if (
       !window.confirm(
         `Merge all ${ids.length} pending review(s) shown here into your live memory, oldest first? ` +
@@ -54,6 +63,7 @@ export function ReviewsView({
     try {
       const result = await api.acceptAllReviews(ids, shas);
       if (result.ok) {
+        setBatchShas(shas);
         setBatch(result.results);
         if (result.accepted > 0) onMemoryChanged();
       } else {
@@ -105,13 +115,13 @@ export function ReviewsView({
     <div className="mx-auto max-w-4xl p-6">
       <div className="mb-2 flex items-center gap-3">
         <h1 className="flex-1 text-2xl font-bold">Reviews</h1>
-        {status.reviews.length > 0 && (
+        {mergeable.length > 0 && (
           <button
             onClick={mergeAll}
             disabled={merging || redoAll?.running === true}
             className="rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
           >
-            {merging ? "Merging…" : `Merge all (${status.reviews.length})`}
+            {merging ? "Merging…" : `Merge all (${mergeable.length})`}
           </button>
         )}
       </div>
@@ -141,7 +151,7 @@ export function ReviewsView({
               // By commit: a reused id is another review, so its card starts fresh (diff, outcome).
               key={r.sha ?? r.id}
               review={r}
-              batchConflicts={batchConflicts.get(r.id)}
+              batchConflicts={batchConflicts.get(cardKey(r))}
               onChanged={onChanged}
               onMemoryChanged={onMemoryChanged}
               onNavigate={onNavigate}
@@ -382,7 +392,8 @@ function ReviewCard({
   };
 
   const reject = async () => {
-    if (!window.confirm("Discard this dream? Its changes are deleted and never reach your memory.")) return;
+    const what = review.kind === "proposal" ? "proposal" : "dream";
+    if (!window.confirm(`Discard this ${what}? Its changes are deleted and never reach your memory.`)) return;
     setBusy(true);
     try {
       const result = await api.rejectReview(review.id, review.sha);

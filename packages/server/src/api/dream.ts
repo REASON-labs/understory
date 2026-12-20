@@ -191,6 +191,13 @@ export function dreamRouter(kb: KnowledgeBase, label: string | null = null): Rou
         error: "This review is not the one you saw (another review now has this id). Nothing was rejected; reload the list.",
       });
     }
+    if (rejected === "already_merged") {
+      return void res.status(409).json({
+        ok: false,
+        reason: "already_merged",
+        error: "This review was already merged into your memory; its leftover branch was removed.",
+      });
+    }
     if (!rejected) return void res.status(404).json({ error: "no such review" });
     res.json({ ok: true, rejected: `dream/${req.params.id}` });
   });
