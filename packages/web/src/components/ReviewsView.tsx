@@ -468,7 +468,15 @@ function ReviewCard({
         )}
         {review.replacedBy && (
           <p className="mt-2 text-xs text-amber-300/80">
-            Replaced by <span className="font-mono">{review.replacedBy}</span>: check it, then Reject this.
+            {review.replacedMerged ? (
+              <>
+                A redo of this (commit <span className="font-mono">{review.replacedBy}</span>) was already accepted: Reject this.
+              </>
+            ) : (
+              <>
+                Replaced by <span className="font-mono">{review.replacedBy}</span>: check it, then Reject this.
+              </>
+            )}
           </p>
         )}
         {review.redoOf && (

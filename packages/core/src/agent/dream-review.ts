@@ -75,6 +75,8 @@ export interface DreamReview {
    * redone while that one is pending: check it, then reject this.
    */
   replacedBy?: string;
+  /** replacedBy is a redo already merged into the live memory (its commit): reject this. */
+  replacedMerged?: boolean;
 }
 
 export type AcceptResult =
@@ -227,7 +229,9 @@ export type RedoResult =
    * The new review waiting for a human. The original is no longer pending:
    * it was archived at `archived` (refs/thelibrary/replaced/<id>).
    */
-  | { ok: true; id: string; branch: string; redoOf: string; archived: string }
+  | { ok: true; id: string; branch: string; redoOf: string; archived: string; landed?: undefined }
+  /** The redo was already accepted before its final step (and the original is gone): nothing left to do. */
+  | { ok: true; id: string; branch: string; redoOf: string; archived?: undefined; landed: true }
   | { ok: false; reason: "not_found" }
   /** Refused before anything ran. */
   | { ok: false; reason: "not_a_proposal" | "no_instruction" | "truncated" | "busy" | "already_redone"; message: string }
@@ -307,13 +311,14 @@ export class DreamReviews {
     const out = await this.git.raw([
       "for-each-ref",
       "--sort=-creatordate",
-      "--format=%(refname:short)",
+      // Full names: :short becomes heads/dream/<id> when a tag shares the name.
+      "--format=%(refname)",
       `refs/heads/${DREAM_BRANCH_PREFIX}`,
     ]);
     const branches = out.split("\n").map((s) => s.trim()).filter(Boolean);
     const reviews: DreamReview[] = [];
-    for (const branch of branches) {
-      const id = branch.slice(DREAM_BRANCH_PREFIX.length);
+    for (const ref of branches) {
+      const id = ref.slice(`refs/heads/${DREAM_BRANCH_PREFIX}`.length);
       if (!ID_PATTERN.test(id)) continue; // someone else's branch; not ours to show
       reviews.push(await this.describe(id));
     }
@@ -323,6 +328,15 @@ export class DreamReviews {
       const original = r.kind === "proposal" && r.redoOf ? reviews.find((x) => x.id === r.redoOf) : undefined;
       if (original && original.kind === "proposal" && !original.replacedBy) original.replacedBy = r.id;
     }
+    // A redo already merged into the live memory (a crash before the original
+    // was archived, or a restore after accepting the redo) blocks it too.
+    if (reviews.some((r) => r.kind === "proposal" && !r.replacedBy)) {
+      const merged = await this.mergedRedos();
+      for (const r of reviews) {
+        const commit = r.kind === "proposal" && !r.replacedBy ? merged.get(r.id) : undefined;
+        if (commit) Object.assign(r, { replacedBy: commit.slice(0, 8), replacedMerged: true });
+      }
+    }
     return reviews;
   }
 
@@ -331,19 +345,35 @@ export class DreamReviews {
    * it redoes that original. One for-each-ref, no history scan.
    */
   private async pendingRedos(): Promise<Map<string, string>> {
-    const out = await this.git.raw([
-      "for-each-ref",
-      "--sort=creatordate",
-      "--format=%(refname:short)%00%(contents:subject)%00%(contents:body)%00%1e",
-      `refs/heads/${DREAM_BRANCH_PREFIX}`,
-    ]);
+    const out = await this.git.raw(["for-each-ref", "--sort=creatordate", "--format=%(refname)", `refs/heads/${DREAM_BRANCH_PREFIX}`]);
     const map = new Map<string, string>();
-    for (const rec of out.split("\x1e")) {
-      const [branch, subject, body] = rec.replace(/^\s+/, "").split("\0");
-      if (!branch || !subject?.trim().startsWith(PROPOSAL_TITLE_PREFIX)) continue;
-      const id = branch.slice(DREAM_BRANCH_PREFIX.length);
+    for (const ref of out.split("\n").map((x) => x.trim()).filter(Boolean)) {
+      const id = ref.slice(`refs/heads/${DREAM_BRANCH_PREFIX}`.length);
+      if (!ID_PATTERN.test(id)) continue;
+      // One commit per call, fields split on NUL (which no commit message holds).
+      const [subject, body] = (await this.git.raw(["log", "-1", "--format=%s%x00%b", ref])).split("\0");
+      if (!subject?.trim().startsWith(PROPOSAL_TITLE_PREFIX)) continue;
       const redoOf = splitProposalTail(body ?? "").redoOf;
-      if (ID_PATTERN.test(id) && redoOf && !map.has(redoOf)) map.set(redoOf, id);
+      if (redoOf && !map.has(redoOf)) map.set(redoOf, id);
+    }
+    return map;
+  }
+
+  /**
+   * Redos already merged into the live memory: original id -> the redo's
+   * commit. Accept merges with --no-ff, so the redo's own commit (with its
+   * writer-made Redo-Of tail) stays reachable from HEAD. One git log.
+   */
+  private async mergedRedos(): Promise<Map<string, string>> {
+    const out = await this.git
+      .raw(["log", "HEAD", "-z", "-E", "--grep=^Redo-Of: ", "--format=%H%n%s%n%B"])
+      .catch(() => "");
+    const map = new Map<string, string>();
+    for (const rec of out.split("\0")) {
+      const [hash, subject, ...rest] = rec.replace(/^\n+/, "").split("\n");
+      if (!hash || !subject?.trim().startsWith(PROPOSAL_TITLE_PREFIX)) continue;
+      const redoOf = proposalTail(rest.join("\n").trim())?.redoOf;
+      if (redoOf && !map.has(redoOf)) map.set(redoOf, hash.trim());
     }
     return map;
   }
@@ -358,7 +388,8 @@ export class DreamReviews {
    */
   async diff(id: string): Promise<string | null> {
     if (!(await this.exists(id))) return null;
-    const branch = DREAM_BRANCH_PREFIX + id;
+    // Full ref names throughout: a tag named dream/<id> would win over the branch.
+    const branch = `refs/heads/${DREAM_BRANCH_PREFIX}${id}`;
     const base = await this.mergeBase(branch);
     return this.git.raw([
       "diff",
@@ -395,6 +426,15 @@ export class DreamReviews {
           message: `Not merged: proposal ${by} redoes this one and is pending, so merging both would apply it twice. Check ${by}, then reject this one.`,
         } as const;
       }
+      const landed = (await this.mergedRedos()).get(id);
+      if (landed) {
+        return {
+          ok: false,
+          reason: "replaced",
+          by: landed.slice(0, 8),
+          message: `Not merged: a redo of this proposal (commit ${landed.slice(0, 8)}) was already accepted, so merging this too would apply it twice. Reject this one.`,
+        } as const;
+      }
       const branch = DREAM_BRANCH_PREFIX + id;
 
       // Stale stat info (a bind mount, a commit made from the host) makes git
@@ -411,18 +451,19 @@ export class DreamReviews {
         await this.git.commit("update: uncommitted changes before accepting a dream review");
       }
 
-      const base = await this.mergeBase(branch);
-      const filesChanged = await this.changedConcepts(base, branch);
+      const rev = `refs/heads/${branch}`;
+      const base = await this.mergeBase(rev);
+      const filesChanged = await this.changedConcepts(base, rev);
       const [baseLog, liveLog, dreamLog] = await Promise.all([
         this.show(base, "log.md"),
         this.show("HEAD", "log.md"),
-        this.show(branch, "log.md"),
+        this.show(rev, "log.md"),
       ]);
 
       await this.refreshIndex();
       let mergeError = "";
       try {
-        await this.git.raw(["merge", "--no-ff", "--no-commit", branch]);
+        await this.git.raw(["merge", "--no-ff", "--no-commit", rev]);
       } catch (err) {
         // Conflicts are expected (log.md always diverges); inspected below.
         mergeError = (err as Error).message;
@@ -627,7 +668,7 @@ export class DreamReviews {
   async touching(paths: Set<string>, refs: Set<string>): Promise<string[]> {
     const ids: string[] = [];
     for (const review of await this.list()) {
-      if (await this.revTouches(review.branch, review.filesChanged, paths, refs)) ids.push(review.id);
+      if (await this.revTouches(`refs/heads/${review.branch}`, review.filesChanged, paths, refs)) ids.push(review.id);
     }
     return ids;
   }
@@ -779,7 +820,15 @@ export class DreamReviews {
             message: `Proposal ${by} already redoes this one and is pending. Check it, then reject this one.`,
           };
         }
-        const body = (await this.git.raw(["log", "-1", "--format=%b", review.branch])).trim();
+        const landed = (await this.mergedRedos()).get(id);
+        if (landed) {
+          return {
+            ok: false,
+            reason: "already_redone",
+            message: `A redo of this proposal (commit ${landed.slice(0, 8)}) was already accepted. Reject this one.`,
+          };
+        }
+        const body = (await this.git.raw(["log", "-1", "--format=%b", `refs/heads/${review.branch}`])).trim();
         const stored = storedInstruction(body);
         if (stored.ok) {
           const sha = (await this.git.raw(["rev-parse", "--verify", `refs/heads/${review.branch}`])).trim();
@@ -818,6 +867,11 @@ export class DreamReviews {
         // Still the same original? (A branch of that name could be a newer review.)
         const now = (await this.git.raw(["rev-parse", "--verify", "--quiet", `refs/heads/${DREAM_BRANCH_PREFIX}${id}`]).catch(() => "")).trim();
         if (now !== checked.sha || fresh.id === id) {
+          // The redo itself may already have landed (accepted, and the original rejected).
+          const freshPending = await refExists(this.git, `refs/heads/${fresh.branch}`);
+          if (!freshPending && (await this.mergedRedos()).has(id)) {
+            return { ok: true, id: fresh.id, branch: fresh.branch, redoOf: id, landed: true };
+          }
           await this.git.raw(["branch", "-D", fresh.branch]).catch(() => {});
           return {
             ok: false,
@@ -883,13 +937,14 @@ export class DreamReviews {
 
   private async describe(id: string): Promise<DreamReview> {
     const branch = DREAM_BRANCH_PREFIX + id;
+    const rev = `refs/heads/${branch}`;
     const [meta, base] = await Promise.all([
-      this.git.raw(["log", "-1", "--format=%aI%x00%s%x00%b", branch]),
-      this.mergeBase(branch),
+      this.git.raw(["log", "-1", "--format=%aI%x00%s%x00%b", rev]),
+      this.mergeBase(rev),
     ]);
     const [createdAt, title, body] = meta.split("\0");
     const [filesChanged, since] = await Promise.all([
-      this.changedConcepts(base, branch),
+      this.changedConcepts(base, rev),
       this.git.raw(["rev-list", "--count", `${base}..HEAD`]),
     ]);
     const kind: ReviewKind = title.trim().startsWith(PROPOSAL_TITLE_PREFIX) ? "proposal" : "dream";

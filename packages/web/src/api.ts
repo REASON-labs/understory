@@ -103,6 +103,8 @@ export interface DreamReview {
   redoOf?: string;
   /** A pending proposal that redoes this one: check it, then reject this (it cannot be accepted meanwhile). */
   replacedBy?: string;
+  /** replacedBy is the commit of a redo already accepted: reject this. */
+  replacedMerged?: boolean;
 }
 
 /** The parts of /api/dream/status the UI uses. */
@@ -166,7 +168,7 @@ export type AcceptAllResult =
   | { ok?: false; reason?: string; message?: string; error?: string };
 
 export type RedoResult =
-  | { ok: true; id: string; branch: string; redoOf: string; archived: string }
+  | { ok: true; id: string; branch: string; redoOf: string; archived?: string; landed?: true }
   | { ok: false; reason: "not_found" }
   | { ok: false; reason: string; message: string };
 

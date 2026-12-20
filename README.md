@@ -578,18 +578,26 @@ curl -X POST localhost:3800/api/dream/reviews/<id>/redo     # redo a proposal on
   pending reviews: once the new proposal exists, the original is archived:
   its branch moves to `refs/thelibrary/replaced/<id>`, so it is no longer
   listed or acceptable, but nothing is lost. `GET /api/dream/replaced` lists
-  the archived originals (read-only; any token that can read). To bring one
-  back as a pending review, first accept or reject its redo, then run
-  `git -C <bundle> branch dream/<id> refs/thelibrary/replaced/<id> && git -C <bundle> update-ref -d refs/thelibrary/replaced/<id>`.
+  the archived originals (read-only; any token that can read). Restoring one
+  is only useful after its redo was **rejected**: then
+  `git -C <bundle> branch dream/<id> refs/thelibrary/replaced/<id> && git -C <bundle> update-ref -d refs/thelibrary/replaced/<id>`
+  brings it back as a pending review. While the redo is pending, or once it
+  was accepted, a restored original cannot be accepted (see below).
   The link is the `redoOf` in the redo's own commit: while a pending proposal
   redoes another pending one (a restore done too early, or a crash mid-redo),
   the original is marked `replacedBy`, Accept refuses it (`409`, `replaced`),
   Merge all skips it, and it cannot be redone again; the web UI shows
-  "Replaced by …: check it, then Reject this" with no Accept or Redo. If the
+  "Replaced by …: check it, then Reject this" with no Accept or Redo. The same
+  holds once a redo of it was accepted (its commit, with that `redoOf`, is in
+  the live history; for example after a crash mid-redo, or a restore after
+  accepting the redo): Accept refuses (`409`, `replaced`), Merge all skips it,
+  Redo refuses, and the UI says "A redo of this (commit …) was already
+  accepted: Reject this". If the
   archive step fails (for example the ref already exists), the new proposal is
   discarded and the original kept.
   If the original is accepted or rejected while the redo runs, the new
-  proposal is discarded (`409`, `obsolete`). A proposal cannot be accepted
+  proposal is discarded (`409`, `obsolete`), unless the new proposal itself
+  was already accepted by then: redo then answers `ok` with `landed: true`. A proposal cannot be accepted
   while its redo is running (`busy`; Merge all skips it). A failed re-run, or
   one that changes nothing, leaves the original pending. Redo answers `409` for a dream (reject it; the next dream
   runs against your current notes), for a proposal with no stored instruction,
