@@ -73,7 +73,9 @@ export function dreamRouter(kb: KnowledgeBase, label: string | null = null): Rou
    * the rest. 200 with a per-review outcome; 400 when ids is missing or empty.
    * An approval route (APPROVAL_ROUTES). Registered before the :id routes.
    */
-  router.post("/dream/reviews/accept-all", express.json({ limit: "256kb" }), async (req, res) => {
+  // express.json() here only matters when the router is mounted on its own
+  // (tests); in the app the app-wide parser has already read the body.
+  router.post("/dream/reviews/accept-all", express.json(), async (req, res) => {
     const r = reviews();
     if (!r) return void res.status(404).json({ ok: false, reason: "not_found", error: "reviews need GIT_AUTOCOMMIT=true" });
     const ids = (req.body as { ids?: unknown } | undefined)?.ids;

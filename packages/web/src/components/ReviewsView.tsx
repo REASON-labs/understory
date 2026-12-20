@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type AcceptAllItem, type AcceptResult, type DreamReview, type DreamStatus } from "../api";
 import { DreamHistory } from "./DreamHistory";
 
@@ -25,6 +25,8 @@ export function ReviewsView({
   const [merging, setMerging] = useState(false);
   /** Progress and results of "Redo all conflicting". */
   const [redoAll, setRedoAll] = useState<{ done: number; total: number; failed: string[]; running: boolean } | null>(null);
+  /** Bumped by Dismiss: a running "Redo all conflicting" stops before its next proposal and stops reporting. */
+  const redoRun = useRef(0);
 
   if (!status) return <p className="p-6 text-sm text-zinc-500">Loading…</p>;
 
@@ -76,14 +78,17 @@ export function ReviewsView({
     )
       return;
     const failed: string[] = [];
+    const run = ++redoRun.current;
     setRedoAll({ done: 0, total: ids.length, failed, running: true });
     for (let i = 0; i < ids.length; i++) {
+      if (redoRun.current !== run) break; // dismissed
       try {
         const r = await api.redoReview(ids[i]);
         if (!r.ok) failed.push(`${ids[i]}: ${"message" in r ? r.message : r.reason}`);
       } catch (e) {
         failed.push(`${ids[i]}: ${String(e)}`);
       }
+      if (redoRun.current !== run) break; // dismissed while this one ran
       setRedoAll({ done: i + 1, total: ids.length, failed: [...failed], running: i + 1 < ids.length });
     }
     onChanged();
@@ -114,6 +119,7 @@ export function ReviewsView({
           redoAll={redoAll}
           onRedoAll={redoAllConflicting}
           onDismiss={() => {
+            redoRun.current++;
             setBatch(null);
             setRedoAll(null);
           }}
@@ -301,6 +307,8 @@ function ReviewCard({
         onMemoryChanged();
       } else if (result.reason === "conflict") {
         setOutcome({ kind: "error", text: conflictText(review), conflicts: result.conflicts, conflict: true });
+      } else if (result.reason === "replaced" || result.reason === "busy") {
+        setOutcome({ kind: "error", text: result.message });
       } else if (result.reason === "forgotten") {
         setOutcome({ kind: "error", text: result.message, conflicts: result.files });
       } else if (result.reason === "not_found") {
@@ -459,7 +467,15 @@ function ReviewCard({
         )}
         {review.replacedBy && outcome?.kind !== "redone" && (
           <p className="mt-2 text-xs text-amber-300/80">
-            Replaced by <span className="font-mono">{review.replacedBy}</span>: check the new one, then Reject this.
+            {review.replacedMerged ? (
+              <>
+                Redo <span className="font-mono">{review.replacedBy}</span> was accepted: Reject this.
+              </>
+            ) : (
+              <>
+                Replaced by <span className="font-mono">{review.replacedBy}</span>: check the new one, then Reject this.
+              </>
+            )}
           </p>
         )}
         {review.redoOf && (

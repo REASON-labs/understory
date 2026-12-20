@@ -103,6 +103,8 @@ export interface DreamReview {
   redoOf?: string;
   /** A pending proposal that redoes this one: check that one, then reject this. */
   replacedBy?: string;
+  /** The redo in replacedBy was already accepted: reject this one. */
+  replacedMerged?: boolean;
 }
 
 /** The parts of /api/dream/status the UI uses. */
@@ -148,6 +150,8 @@ export type AcceptResult =
   | { ok: false; reason: "forgotten"; files: string[]; message: string }
   /** A redo of this proposal is running. */
   | { ok: false; reason: "busy"; message: string }
+  /** A redo of this proposal was already accepted. */
+  | { ok: false; reason: "replaced"; by: string; message: string }
   | { ok: false; reason: "error"; message: string };
 
 /** One review's outcome in Merge all. */

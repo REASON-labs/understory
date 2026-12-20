@@ -574,9 +574,11 @@ curl -X POST localhost:3800/api/dream/reviews/<id>/redo     # redo a proposal on
   The result is a new proposal (its summary starts `Redo of proposal <id>`,
   and it lists `redoOf`) for you to accept. The old one is not removed: it
   stays pending, marked `replacedBy` (in the web UI "Replaced by …: check the
-  new one, then Reject this"), and Merge all skips it. A proposal with a
-  pending redo cannot be redone again, and cannot be accepted while its redo is
-  running (`busy`). Redo answers `409` for a dream (reject it; the next dream
+  new one, then Reject this"), and Merge all skips it. Once the redo is
+  accepted the old one stays marked (`replacedMerged`, "Redo … was accepted:
+  Reject this"): Merge all skips it and Accept refuses it (`409`, `replaced`),
+  so the same instruction cannot land twice. A proposal with a redo cannot be
+  redone again, and cannot be accepted while its redo is running (`busy`). Redo answers `409` for a dream (reject it; the next dream
   runs against your current notes), for a proposal with no stored instruction,
   and for one whose stored instruction may be cut: proposals made before this
   feature kept only the first 2000 characters, and git's whitespace cleanup

@@ -193,7 +193,7 @@ export function apiAccessGuard(req: Request, res: Response, next: NextFunction):
   if (approval && res.locals.approvalSeparate === true) {
     // `approval: true` tells the web UI to ask for the approval token and retry.
     return void res.status(403).json({
-      error: "forbidden: approving, rejecting or undoing needs the approval token (AUTH_TOKEN_APPROVE), not the full token",
+      error: "forbidden: approving, rejecting, Merge all, Redo or undoing needs the approval token (AUTH_TOKEN_APPROVE), not the full token",
       access: "full",
       approval: true,
     });
