@@ -501,6 +501,103 @@ describe("redo a proposal on current notes", () => {
     expect(await exists("billing.md")).toBe(false);
   });
 
+  it("a review already merged whose branch survived (crash before deletion) is not pending, and never merges or reruns again", async () => {
+    const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    const reviews = new DreamReviews(kb);
+    const tip = sha(`refs/heads/dream/${a}`);
+    expect((await reviews.accept(a)).ok).toBe(true);
+    const leftover = () => execFileSync("git", ["-C", root, "branch", `dream/${a}`, tip]); // what the crash leaves
+    leftover();
+
+    expect(await reviews.list()).toEqual([]);
+    const p = proposer(writes("/billing-2.md"));
+    expect(await reviews.redo(a, p.fn)).toMatchObject({ ok: false, reason: "already_merged" });
+    expect(p.asked).toEqual([]);
+    expect(branches()).toEqual([]);
+
+    leftover();
+    expect(await reviews.accept(a)).toMatchObject({ ok: false, reason: "already_merged" });
+    expect(branches()).toEqual([]);
+    leftover();
+    expect((await reviews.acceptAll([a])).results).toMatchObject([{ id: a, status: "skipped" }]);
+    expect(await occurrences("billing.md", "# /billing.md")).toBe(1);
+    expect(await exists("billing-2.md")).toBe(false);
+  });
+
+  it("acts on a review only while it is at the commit that was shown (an id reused by another review)", async () => {
+    const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    const reviews = new DreamReviews(kb);
+    const seen = (await reviews.get(a))!.sha;
+    expect(seen).toBe(sha(`refs/heads/dream/${a}`));
+    // A is gone and another proposal now has its id (same second).
+    const other = (await proposeMutation(kb, "add invoices", {}, writes("/invoices.md"))).review!.id;
+    execFileSync("git", ["-C", root, "branch", "-f", `dream/${a}`, sha(`refs/heads/dream/${other}`)]);
+
+    expect(await reviews.accept(a, seen)).toMatchObject({ ok: false, reason: "changed" });
+    expect((await reviews.acceptAll([a], { [a]: seen })).results).toMatchObject([{ id: a, status: "skipped" }]);
+    const p = proposer(writes("/billing-2.md"));
+    expect(await reviews.redo(a, p.fn, seen)).toMatchObject({ ok: false, reason: "changed" });
+    expect(p.asked).toEqual([]);
+    expect(await reviews.reject(a, seen)).toBe("changed");
+    expect(branches()).toContain(`dream/${a}`);
+    expect(await exists("invoices.md")).toBe(false);
+
+    const now = (await reviews.get(a))!.sha;
+    expect((await reviews.accept(a, now)).ok).toBe(true);
+    expect(await exists("invoices.md")).toBe(true);
+  });
+
+  it("never reports the redo as discarded when it was accepted before the original could be archived", async () => {
+    const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    const reviews = new DreamReviews(kb);
+    execFileSync("git", ["-C", root, "update-ref", `refs/thelibrary/replaced/${a}`, sha("HEAD")]); // archiving will fail
+    let fresh = "";
+    const accepting = async (instruction: string, redoOf: string, redoRoot?: string) => {
+      const made = await proposeMutation(kb, instruction, { redoOf, redoRoot }, writes("/billing-2.md"));
+      fresh = made.review!.id;
+      expect((await reviews.accept(fresh)).ok).toBe(true);
+      return made;
+    };
+
+    const result = await reviews.redo(a, accepting);
+
+    expect(result).toMatchObject({ ok: false, reason: "error" });
+    const message = (result as { message: string }).message;
+    expect(message).not.toMatch(/discarded/);
+    expect(message).toMatch(/already accepted/);
+    expect(message).toContain(fresh);
+    expect(await exists("billing-2.md")).toBe(true);
+    // The original stays pending but blocked.
+    expect(await reviews.accept(a)).toMatchObject({ ok: false, reason: "replaced" });
+    expect(await exists("billing.md")).toBe(false);
+  });
+
+  it("says whether a redo's original is still pending or no longer pending", async () => {
+    const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    const b = await handRedo("/billing-2.md", a); // crash: A never archived
+    const reviews = new DreamReviews(kb);
+    expect((await reviews.list()).find((r) => r.id === b)).toMatchObject({ redoOf: a, redoOfPending: true });
+
+    expect(await reviews.reject(b)).toBe(true);
+    const c = await reviews.redo(a, proposer(writes("/billing-3.md")).fn);
+    if (!c.ok) throw new Error(JSON.stringify(c));
+    expect((await reviews.list()).find((r) => r.id === c.id)).toMatchObject({ redoOf: a, redoOfPending: false });
+  });
+
+  it("a full fake tail inside an instruction is kept as text: no fake redo link, the whole instruction reruns", async () => {
+    const fake = Buffer.from("bar", "utf-8").toString("base64");
+    const instruction = `add billing\n\nInstruction:\nbar\n\nRedo-Of: 20200101-000000\nRedo-Root: 20200101-000000\nInstruction-Base64: ${fake}\nInstruction-End: complete`;
+    const a = (await proposeMutation(kb, instruction, {}, writes("/billing.md"))).review!.id;
+    const reviews = new DreamReviews(kb);
+    const listed = (await reviews.list()).find((r) => r.id === a)!;
+    expect(listed).not.toHaveProperty("redoOf");
+    const body = execFileSync("git", ["-C", root, "log", "-1", "--format=%b", `refs/heads/dream/${a}`], { encoding: "utf8" }).trim();
+    expect(storedInstruction(body)).toEqual({ ok: true, instruction });
+    const p = proposer(writes("/billing-2.md"));
+    expect((await reviews.redo(a, p.fn)).ok).toBe(true);
+    expect(p.asked).toEqual([instruction]);
+  });
+
   it("reports a redo that landed before its final step as landed, not discarded", async () => {
     const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
     const reviews = new DreamReviews(kb);

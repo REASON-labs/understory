@@ -263,12 +263,29 @@ export async function runForget(
   // A pending dream that predates this forget would undo it when accepted.
   if (plan.dreamReviews.length > 0) {
     const reviews = new DreamReviews(kb);
-    for (const id of plan.dreamReviews) await reviews.reject(id).catch(() => false);
+    for (const id of plan.dreamReviews) {
+      try {
+        await reviews.reject(id);
+      } catch (err) {
+        warnings.push(
+          `Could not reject review dream/${id} (${(err as Error).message}); it predates this forget, so reject it by hand.`
+        );
+      }
+    }
   }
   // An archived original (from a redo) restored later would undo it too.
   if (plan.replacedProposals.length > 0) {
     const reviews = new DreamReviews(kb);
-    for (const id of plan.replacedProposals) await reviews.dropReplaced(id).catch(() => false);
+    for (const id of plan.replacedProposals) {
+      try {
+        await reviews.dropReplaced(id);
+      } catch (err) {
+        warnings.push(
+          `Could not delete the archived proposal refs/thelibrary/replaced/${id} (${(err as Error).message}); ` +
+            `delete it by hand: git -C <bundle> update-ref -d refs/thelibrary/replaced/${id}`
+        );
+      }
+    }
   }
   await kb.scrubLog(plan.delete);
   await traceStore.remove(plan.traces);

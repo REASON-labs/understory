@@ -72,6 +72,17 @@ export interface DreamReview {
   /** With redoOf: the first original of the redo chain (redoOf itself unless that was a redo too). */
   redoRoot?: string;
   /**
+   * Set by list() with redoOf: the original is still a pending review (the
+   * redo was cut short before archiving it), not archived.
+   */
+  redoOfPending?: boolean;
+  /**
+   * The review's tip commit. Pass it back to accept/reject/redo/acceptAll so
+   * they act only on the review that was shown (an id can be reused once a
+   * review is gone).
+   */
+  sha: string;
+  /**
    * Set by list(): a pending proposal whose redo chain (Redo-Of or Redo-Root) names this one (a restored
    * original, or a redo cut short by a crash). This one cannot be accepted or
    * redone while that one is pending: check it, then reject this.
@@ -96,6 +107,13 @@ export type AcceptResult =
   | { ok: false; reason: "busy"; message: string }
   /** A pending review redoes this one; merging both would land the instruction twice. */
   | { ok: false; reason: "replaced"; by: string; message: string }
+  /** The review's tip is not the commit the caller saw (another review now has this id); nothing was merged. */
+  | { ok: false; reason: "changed"; message: string }
+  /**
+   * The review was already merged (a crash after the merge commit, before its
+   * branch was deleted); the leftover branch was removed, nothing merged again.
+   */
+  | { ok: false; reason: "already_merged"; message: string }
   | { ok: false; reason: "error"; message: string };
 
 export type UndoResult =
@@ -251,7 +269,15 @@ export type RedoResult =
   /** Refused before anything ran. */
   | {
       ok: false;
-      reason: "not_a_proposal" | "no_instruction" | "truncated" | "busy" | "already_redone" | "original_pending";
+      reason:
+        | "not_a_proposal"
+        | "no_instruction"
+        | "truncated"
+        | "busy"
+        | "already_redone"
+        | "original_pending"
+        | "changed"
+        | "already_merged";
       message: string;
     }
   /**
@@ -350,8 +376,14 @@ export class DreamReviews {
     for (const ref of branches) {
       const id = ref.slice(`refs/heads/${DREAM_BRANCH_PREFIX}`.length);
       if (!ID_PATTERN.test(id)) continue; // someone else's branch; not ours to show
-      reviews.push(await this.describe(id));
+      const review = await this.describe(id);
+      // Already merged (a crash before its branch was deleted): not pending.
+      // Accept, redo or reject removes the leftover branch.
+      if (review.base === review.sha) continue;
+      reviews.push(review);
     }
+    const pendingIds = new Set(reviews.map((r) => r.id));
+    for (const r of reviews) if (r.redoOf) r.redoOfPending = pendingIds.has(r.redoOf);
     // The links are written in the redo commits themselves: authoritative,
     // whatever happened to the originals since (restored by hand, a crash).
     // Pending and merged redos, whole chains (Redo-Of and Redo-Root).
@@ -360,7 +392,8 @@ export class DreamReviews {
       if (r.kind !== "proposal") continue;
       const pendingBy = links.pending.get(r.id);
       const mergedBy = links.merged.get(r.id);
-      if (pendingBy) r.replacedBy = pendingBy;
+      // A merged leftover branch is not pending (see above): fall through to merged.
+      if (pendingBy && pendingIds.has(pendingBy)) r.replacedBy = pendingBy;
       else if (mergedBy) Object.assign(r, { replacedBy: mergedBy.slice(0, 8), replacedMerged: true });
     }
     return reviews;
@@ -412,6 +445,42 @@ export class DreamReviews {
     return { pending, merged };
   }
 
+  /** The review's tip commit, or "" when there is no such branch. */
+  private async tip(id: string): Promise<string> {
+    return (await this.git.raw(["rev-parse", "--verify", "--quiet", `refs/heads/${DREAM_BRANCH_PREFIX}${id}`]).catch(() => "")).trim();
+  }
+
+  /**
+   * Checks every review action makes under the write lock before anything
+   * else: the tip is the one the caller saw, and the review was not already
+   * merged. A merged leftover branch (a crash between the merge commit and
+   * the branch deletion) is deleted here, only if it is still at that tip.
+   * By output, not exit code: `merge-base --is-ancestor` reports by exit code
+   * alone, which simple-git does not reject on.
+   */
+  private async settled(
+    id: string,
+    expectedSha?: string
+  ): Promise<{ reason: "changed" | "already_merged"; message: string } | null> {
+    const tip = await this.tip(id);
+    if (!tip) return null; // not_found is the caller's to report
+    if (expectedSha && tip !== expectedSha) {
+      return {
+        reason: "changed",
+        message: `Review ${id} is not the one you saw (now at ${tip.slice(0, 8)}, you saw ${expectedSha.slice(0, 8)}). Nothing was done; reload the list.`,
+      };
+    }
+    const base = (await this.git.raw(["merge-base", "HEAD", tip]).catch(() => "")).trim();
+    if (base === tip) {
+      await this.git.raw(["update-ref", "-d", `refs/heads/${DREAM_BRANCH_PREFIX}${id}`, tip]);
+      return {
+        reason: "already_merged",
+        message: `Review ${id} was already merged into your memory; its leftover branch was removed and nothing was merged again.`,
+      };
+    }
+    return null;
+  }
+
   async get(id: string): Promise<DreamReview | null> {
     return (await this.exists(id)) ? this.describe(id) : null;
   }
@@ -444,13 +513,15 @@ export class DreamReviews {
    * never merged line by line: log.md keeps the live history plus the dream's
    * entries, and every index.md is regenerated.
    */
-  async accept(id: string): Promise<AcceptResult> {
+  async accept(id: string, expectedSha?: string): Promise<AcceptResult> {
     return this.kb.withWriteLock(async () => {
       // Checked under the lock: redo() archives the original under it too.
       if (redoing.has(this.redoKey(id))) {
         return { ok: false, reason: "busy", message: "A redo of this proposal is running; try again once it finishes." } as const;
       }
       if (!(await this.exists(id))) return { ok: false, reason: "not_found" } as const;
+      const settled = await this.settled(id, expectedSha);
+      if (settled) return { ok: false, ...settled } as const;
       const links = await this.redoLinks();
       const by = links.pending.get(id);
       if (by) {
@@ -769,7 +840,7 @@ export class DreamReviews {
    * longer pending and proposals being redone are skipped. A later review can conflict with an earlier one
    * merged in the same batch.
    */
-  async acceptAll(ids: string[]): Promise<AcceptAllResult> {
+  async acceptAll(ids: string[], expectedShas: Record<string, string> = {}): Promise<AcceptAllResult> {
     const pending = new Map((await this.list()).map((r) => [r.id, r]));
     const wanted = [...new Set(ids)].sort(idOrder);
     const results: AcceptAllItem[] = [];
@@ -789,7 +860,7 @@ export class DreamReviews {
       }
       let res: AcceptResult;
       try {
-        res = await this.accept(id);
+        res = await this.accept(id, Object.hasOwn(expectedShas, id) ? expectedShas[id] : undefined);
       } catch (err) {
         res = { ok: false, reason: "error", message: (err as Error).message };
       }
@@ -800,7 +871,8 @@ export class DreamReviews {
       else if (res.reason === "conflict") results.push({ ...who, status: "conflict", conflicts: res.conflicts });
       else if (res.reason === "forgotten") results.push({ ...who, status: "forgotten", files: res.files, message: res.message });
       else if (res.reason === "not_found") results.push({ ...who, status: "skipped", message: "no longer pending" });
-      else if (res.reason === "busy" || res.reason === "replaced") results.push({ ...who, status: "skipped", message: res.message });
+      else if (res.reason === "busy" || res.reason === "replaced" || res.reason === "changed" || res.reason === "already_merged")
+        results.push({ ...who, status: "skipped", message: res.message });
       else results.push({ ...who, status: "error", message: res.message });
     }
     const count = (s: AcceptAllItem["status"]) => results.filter((x) => x.status === s).length;
@@ -832,12 +904,15 @@ export class DreamReviews {
    * A failed run, or one that changes nothing, leaves the original pending.
    * Dreams are refused (reject one; the next dream runs against current notes).
    */
-  async redo(id: string, propose: Proposer): Promise<RedoResult> {
+  async redo(id: string, propose: Proposer, expectedSha?: string): Promise<RedoResult> {
     const key = this.redoKey(id);
     if (redoing.has(key)) return { ok: false, reason: "busy", message: "This proposal is already being redone." };
     redoing.add(key);
     try {
       const checked = await this.kb.withWriteLock(async (): Promise<RedoResult | { ok: "run"; instruction: string; sha: string; root: string }> => {
+        if (!(await this.exists(id))) return { ok: false, reason: "not_found" };
+        const settled = await this.settled(id, expectedSha);
+        if (settled) return { ok: false, ...settled };
         const review = await this.get(id);
         if (!review) return { ok: false, reason: "not_found" };
         if (review.kind !== "proposal") {
@@ -914,13 +989,14 @@ export class DreamReviews {
       return await this.kb.withWriteLock(async (): Promise<RedoResult> => {
         // Still the same original? (A branch of that name could be a newer review.)
         const now = (await this.git.raw(["rev-parse", "--verify", "--quiet", `refs/heads/${DREAM_BRANCH_PREFIX}${id}`]).catch(() => "")).trim();
+        const freshTip = await this.tip(fresh.id);
         if (now !== checked.sha || fresh.id === id) {
           // The redo itself may already have landed (accepted, and the original rejected).
-          const freshPending = await refExists(this.git, `refs/heads/${fresh.branch}`);
-          if (!freshPending && (await this.redoLinks()).merged.has(id)) {
+          if (!freshTip && (await this.redoLinks()).merged.has(id)) {
             return { ok: true, id: fresh.id, branch: fresh.branch, redoOf: id, landed: true };
           }
-          await this.git.raw(["branch", "-D", fresh.branch]).catch(() => {});
+          const dropped = await this.dropFresh(fresh.id, freshTip);
+          if (dropped) return { ok: false, reason: "error", message: `The original was accepted or rejected while the redo ran. ${dropped}` };
           return {
             ok: false,
             reason: "obsolete",
@@ -937,17 +1013,44 @@ export class DreamReviews {
             `start\ncreate ${archived} ${now}\ndelete refs/heads/${DREAM_BRANCH_PREFIX}${id} ${now}\nprepare\ncommit\n`
           );
         } catch (err) {
-          await this.git.raw(["branch", "-D", fresh.branch]).catch(() => {});
+          const why = (err as Error).message;
+          // The redo may have been accepted already (it was pending from the
+          // moment it was made): say so, never "discarded".
+          if (!freshTip && (await this.redoLinks()).merged.has(id)) {
+            return {
+              ok: false,
+              reason: "error",
+              message:
+                `The redo ${fresh.id} was already accepted, but the original could not be archived (${why}). ` +
+                `The original stays pending and blocked (it cannot be accepted); reject it.`,
+            };
+          }
+          const dropped = await this.dropFresh(fresh.id, freshTip);
+          if (dropped) return { ok: false, reason: "error", message: `Could not archive the original (${why}). ${dropped}` };
           return {
             ok: false,
             reason: "error",
-            message: `Could not archive the original, so the redo was discarded and the original kept: ${(err as Error).message}`,
+            message: `Could not archive the original, so the redo was discarded and the original kept: ${why}`,
           };
         }
         return { ok: true, id: fresh.id, branch: fresh.branch, redoOf: id, archived };
       });
     } finally {
       redoing.delete(key);
+    }
+  }
+
+  /**
+   * Delete a redo's new branch, only if it is still at `tip`. Returns null
+   * when it is gone, else what is left for the human to do.
+   */
+  private async dropFresh(freshId: string, tip: string): Promise<string | null> {
+    if (!tip) return null; // already gone (rejected meanwhile)
+    try {
+      await this.git.raw(["update-ref", "-d", `refs/heads/${DREAM_BRANCH_PREFIX}${freshId}`, tip]);
+      return null;
+    } catch (err) {
+      return `The new proposal ${freshId} could not be discarded (${(err as Error).message}); it is still pending: reject it.`;
     }
   }
 
@@ -970,11 +1073,17 @@ export class DreamReviews {
     return `${this.kb.bundle.root}\0${id}`;
   }
 
-  /** Discard a review. Returns false when there is no such review. */
-  async reject(id: string): Promise<boolean> {
+  /**
+   * Discard a review. Returns false when there is no such review, "changed"
+   * when `expectedSha` is given and the review's tip is another commit
+   * (nothing deleted).
+   */
+  async reject(id: string, expectedSha?: string): Promise<boolean | "changed"> {
     return this.kb.withWriteLock(async () => {
       if (!(await this.exists(id))) return false;
-      await this.git.raw(["branch", "-D", DREAM_BRANCH_PREFIX + id]);
+      const tip = await this.tip(id);
+      if (expectedSha && tip !== expectedSha) return "changed";
+      await this.git.raw(["update-ref", "-d", `refs/heads/${DREAM_BRANCH_PREFIX}${id}`, tip]);
       return true;
     });
   }
@@ -987,10 +1096,10 @@ export class DreamReviews {
     const branch = DREAM_BRANCH_PREFIX + id;
     const rev = `refs/heads/${branch}`;
     const [meta, base] = await Promise.all([
-      this.git.raw(["log", "-1", "--format=%aI%x00%s%x00%b", rev]),
+      this.git.raw(["log", "-1", "--format=%H%x00%aI%x00%s%x00%b", rev]),
       this.mergeBase(rev),
     ]);
-    const [createdAt, title, body] = meta.split("\0");
+    const [sha, createdAt, title, body] = meta.split("\0");
     const [filesChanged, since] = await Promise.all([
       this.changedConcepts(base, rev),
       this.git.raw(["rev-list", "--count", `${base}..HEAD`]),
@@ -1009,6 +1118,7 @@ export class DreamReviews {
       filesChanged,
       base,
       liveCommitsSince: Number(since.trim()) || 0,
+      sha: sha.trim(),
       ...(redoOf ? { redoOf, redoRoot: redoRoot ?? redoOf } : {}),
     };
   }

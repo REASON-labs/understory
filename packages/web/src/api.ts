@@ -103,6 +103,10 @@ export interface DreamReview {
   redoOf?: string;
   /** With redoOf: the first original of the redo chain. */
   redoRoot?: string;
+  /** With redoOf: the original is still pending (the redo was cut short), not archived. */
+  redoOfPending?: boolean;
+  /** The review's tip commit; sent back with accept/reject/redo/Merge all so only the review shown is acted on. */
+  sha?: string;
   /** A pending proposal that redoes this one: check it, then reject this (it cannot be accepted meanwhile). */
   replacedBy?: string;
   /** replacedBy is the commit of a redo already accepted: reject this. */
@@ -154,6 +158,10 @@ export type AcceptResult =
   | { ok: false; reason: "busy"; message: string }
   /** A pending review redoes this one. */
   | { ok: false; reason: "replaced"; by: string; message: string }
+  /** Not the review that was shown (the id now names another one). */
+  | { ok: false; reason: "changed"; message: string }
+  /** Already merged earlier; its leftover branch was removed. */
+  | { ok: false; reason: "already_merged"; message: string }
   | { ok: false; reason: "error"; message: string };
 
 /** One review's outcome in Merge all. */
@@ -315,12 +323,19 @@ export const api = {
   profile: () => get<ProfileInfo>("/api/profile"),
   dreamStatus: () => get<DreamStatus>("/api/dream/status"),
   reviewDiff: (id: string) => getText(`/api/dream/reviews/${encodeURIComponent(id)}/diff`),
-  acceptReview: (id: string) => approvalPost<AcceptResult>(`/api/dream/reviews/${encodeURIComponent(id)}/accept`),
-  rejectReview: (id: string) =>
-    approvalPost<{ ok: true; rejected: string } | { error: string }>(`/api/dream/reviews/${encodeURIComponent(id)}/reject`),
-  /** Merge all: only the ids the user was shown. */
-  acceptAllReviews: (ids: string[]) => approvalPost<AcceptAllResult>("/api/dream/reviews/accept-all", { ids }),
-  redoReview: (id: string) => approvalPost<RedoResult>(`/api/dream/reviews/${encodeURIComponent(id)}/redo`),
+  // Each review action sends the tip commit that was shown, when the server gave one.
+  acceptReview: (id: string, sha?: string) =>
+    approvalPost<AcceptResult>(`/api/dream/reviews/${encodeURIComponent(id)}/accept`, sha ? { sha } : undefined),
+  rejectReview: (id: string, sha?: string) =>
+    approvalPost<{ ok: true; rejected: string } | { error: string; reason?: string }>(
+      `/api/dream/reviews/${encodeURIComponent(id)}/reject`,
+      sha ? { sha } : undefined
+    ),
+  /** Merge all: only the reviews the user was shown (ids, and each one's tip commit). */
+  acceptAllReviews: (ids: string[], shas: Record<string, string> = {}) =>
+    approvalPost<AcceptAllResult>("/api/dream/reviews/accept-all", { ids, shas }),
+  redoReview: (id: string, sha?: string) =>
+    approvalPost<RedoResult>(`/api/dream/reviews/${encodeURIComponent(id)}/redo`, sha ? { sha } : undefined),
   undoDream: (commit: string) => approvalPost<UndoResult>(`/api/dream/undo/${encodeURIComponent(commit)}`),
   dreamNow: () => post<{ started: true } | { error: string }>("/api/dream/run"),
 };

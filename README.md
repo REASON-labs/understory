@@ -552,6 +552,17 @@ curl -X POST localhost:3800/api/dream/reviews/<id>/redo     # redo a proposal on
 
 (Add `-H "Authorization: Bearer $AUTH_TOKEN"` when auth is on.)
 
+Each listed review has a `sha` (its tip commit). Accept, reject and redo take
+an optional body `{"sha": "<sha>"}`, and Merge all an optional
+`"shas": {"<id>": "<sha>"}`: then they act only if the review is still at that
+commit, and answer `409` `changed` otherwise (Merge all lists it as
+`skipped`). An id can name a new review once the old one is gone (ids are
+per second), so the web UI always sends the `sha` it showed; a malformed
+`sha` is `400`. A review that was already merged (a crash after the merge
+commit, before its branch was deleted) is not listed; accept or redo of it
+removes the leftover branch and answers `409` `already_merged`, and nothing
+is merged or run again.
+
 - One review at a time: while one is pending, the next dream is skipped, so
   unreviewed changes never stack. Agents' proposals ([Propose token](#propose-token))
   are listed here too, with `"kind": "proposal"`, and do not hold dreams back.
@@ -624,6 +635,14 @@ curl -X POST localhost:3800/api/dream/reviews/<id>/redo     # redo a proposal on
   If you reject a redo in the moment before the redo finishes, the original is
   still archived (neither is pending); nothing is lost: restore it with the
   `git branch` recipe above.
+  A redo is pending from the moment it is made, before its original is
+  archived; if it is accepted in that moment and archiving then fails, redo
+  answers `error` saying the redo was already accepted (never "discarded"),
+  and the original stays pending but blocked: reject it.
+  A legacy proposal (made before redo) ends in its instruction text, so an
+  instruction that itself ended in a complete, self-consistent tail reads as
+  a new-format one (a redo link, or a shorter instruction for Redo). New
+  proposals always end in their own tail, so this cannot happen to them.
   Undoing an accepted redo (dream undo) does not unblock its originals: the
   redo's commit stays in history, so they still read as "already accepted".
   Re-send the instruction by hand if you want it again.

@@ -24,7 +24,7 @@ export function ReviewsView({
   const [batchError, setBatchError] = useState<string | null>(null);
   const [merging, setMerging] = useState(false);
   /** Progress and results of "Redo all conflicting". */
-  const [redoAll, setRedoAll] = useState<{ done: number; total: number; failed: string[]; running: boolean } | null>(null);
+  const [redoAll, setRedoAll] = useState<RedoAllState | null>(null);
   /** Bumped by Dismiss: a running "Redo all conflicting" stops before its next proposal and stops reporting. */
   const redoRun = useRef(0);
 
@@ -40,6 +40,7 @@ export function ReviewsView({
   const mergeAll = async () => {
     // Only what is on screen: a review that arrives after this is not merged unseen.
     const ids = status.reviews.map((r) => r.id);
+    const shas = Object.fromEntries(status.reviews.filter((r) => r.sha).map((r) => [r.id, r.sha!]));
     if (
       !window.confirm(
         `Merge all ${ids.length} pending review(s) shown here into your live memory, oldest first? ` +
@@ -51,7 +52,7 @@ export function ReviewsView({
     setBatchError(null);
     setRedoAll(null);
     try {
-      const result = await api.acceptAllReviews(ids);
+      const result = await api.acceptAllReviews(ids, shas);
       if (result.ok) {
         setBatch(result.results);
         if (result.accepted > 0) onMemoryChanged();
@@ -67,27 +68,34 @@ export function ReviewsView({
   };
 
   const redoAllConflicting = async () => {
-    const ids = redoable.map((r) => r.id);
+    const shown = redoable.map((r) => ({ id: r.id, sha: r.sha }));
     if (
       !window.confirm(
-        `Redo ${ids.length} conflicting proposal(s) on your current notes? Each runs the agent again (one at a time), ` +
-          "and each lands as a new review for you to accept; nothing is applied directly. Each original is archived, no longer pending."
+        `Redo ${shown.length} conflicting proposal(s) on your current notes? Each runs the agent again (one at a time), ` +
+          "and each lands as a new review for you to accept; nothing is applied directly. Each original that is redone is archived, no longer pending."
       )
     )
       return;
     const failed: string[] = [];
+    const archived: string[] = [];
+    const landed: string[] = [];
     const run = ++redoRun.current;
-    setRedoAll({ done: 0, total: ids.length, failed, running: true });
-    for (let i = 0; i < ids.length; i++) {
+    const total = shown.length;
+    setRedoAll({ done: 0, total, failed, archived, landed, running: true });
+    for (let i = 0; i < total; i++) {
       if (redoRun.current !== run) break; // dismissed
+      const { id, sha } = shown[i];
       try {
-        const r = await api.redoReview(ids[i]);
-        if (!r.ok) failed.push(`${ids[i]}: ${"message" in r ? r.message : r.reason}`);
+        const r = await api.redoReview(id, sha);
+        if (!r.ok) failed.push(`${id}: ${"message" in r ? r.message : r.reason}`);
+        else if (r.landed) landed.push(id);
+        else if (r.archived) archived.push(id);
+        else failed.push(`${id}: redone as ${r.id}, but the server did not confirm the original was archived; check it.`);
       } catch (e) {
-        failed.push(`${ids[i]}: ${String(e)}`);
+        failed.push(`${id}: ${String(e)}`);
       }
       if (redoRun.current !== run) break; // dismissed while this one ran
-      setRedoAll({ done: i + 1, total: ids.length, failed: [...failed], running: i + 1 < ids.length });
+      setRedoAll({ done: i + 1, total, failed: [...failed], archived: [...archived], landed: [...landed], running: i + 1 < total });
       onChanged(); // the archived original leaves the list as it goes
     }
     onChanged();
@@ -156,7 +164,7 @@ function BatchSummary({
   batch: AcceptAllItem[];
   /** Conflicting proposals still pending (each can be redone). */
   redoable: number;
-  redoAll: { done: number; total: number; failed: string[]; running: boolean } | null;
+  redoAll: RedoAllState | null;
   onRedoAll: () => void;
   onDismiss: () => void;
 }) {
@@ -217,8 +225,14 @@ function BatchSummary({
         <div className="mt-2 text-xs text-zinc-400">
           {redoAll.running
             ? `Redoing ${redoAll.done + 1} of ${redoAll.total}… each is a full agent run.`
-            : `Redid ${redoAll.total - redoAll.failed.length} of ${redoAll.total}; the new proposals wait below for you to accept. ` +
-              "Each original is archived (refs/thelibrary/replaced/<id>), no longer pending."}
+            : [
+                `Redid ${redoAll.archived.length} of ${redoAll.total}` +
+                  (redoAll.archived.length > 0
+                    ? `; the new proposals wait below for you to accept, and these originals are archived (refs/thelibrary/replaced/<id>): ${redoAll.archived.join(", ")}.`
+                    : "."),
+                redoAll.landed.length > 0 ? ` Already accepted earlier: ${redoAll.landed.join(", ")}.` : "",
+                redoAll.failed.length > 0 ? ` Not redone (still pending, unchanged unless the message says otherwise): ${redoAll.failed.length}.` : "",
+              ].join("")}
           {redoAll.failed.length > 0 && (
             <ul className="mt-1 list-inside list-disc text-red-200">
               {redoAll.failed.map((f) => (
@@ -261,6 +275,9 @@ function ModeLine({ status }: { status: DreamStatus }) {
   );
 }
 
+/** Progress of "Redo all conflicting": which redos archived their original, which had already landed, which failed. */
+type RedoAllState = { done: number; total: number; failed: string[]; archived: string[]; landed: string[]; running: boolean };
+
 type Outcome =
   | { kind: "accepted"; result: Extract<AcceptResult, { ok: true }> }
   | { kind: "error"; text: string; conflicts?: string[]; conflict?: boolean }
@@ -300,7 +317,7 @@ function ReviewCard({
     if (!window.confirm(`Merge this ${review.kind === "proposal" ? "proposal" : "dream"} into your live memory? It changes ${n} concept(s).`)) return;
     setBusy(true);
     try {
-      const result = await api.acceptReview(review.id);
+      const result = await api.acceptReview(review.id, review.sha);
       if (result.ok) {
         setOutcome({ kind: "accepted", result });
         onMemoryChanged();
@@ -308,6 +325,9 @@ function ReviewCard({
         setOutcome({ kind: "error", text: conflictText(review), conflicts: result.conflicts, conflict: true });
       } else if (result.reason === "busy" || result.reason === "replaced") {
         setOutcome({ kind: "error", text: result.message });
+      } else if (result.reason === "changed" || result.reason === "already_merged") {
+        setOutcome({ kind: "error", text: result.message });
+        onChanged();
       } else if (result.reason === "forgotten") {
         setOutcome({ kind: "error", text: result.message, conflicts: result.files });
       } else if (result.reason === "not_found") {
@@ -339,7 +359,7 @@ function ReviewCard({
       return;
     setBusy(true);
     try {
-      const result = await api.redoReview(review.id);
+      const result = await api.redoReview(review.id, review.sha);
       if (result.ok) {
         setOutcome({ kind: "redone", id: result.id, landed: result.landed === true });
         onChanged();
@@ -364,7 +384,7 @@ function ReviewCard({
     if (!window.confirm("Discard this dream? Its changes are deleted and never reach your memory.")) return;
     setBusy(true);
     try {
-      const result = await api.rejectReview(review.id);
+      const result = await api.rejectReview(review.id, review.sha);
       if ("error" in result) {
         setOutcome({ kind: "error", text: `Not rejected: ${result.error}` });
         setBusy(false);
@@ -489,8 +509,17 @@ function ReviewCard({
         )}
         {review.redoOf && (
           <p className="mt-2 text-xs text-zinc-500">
-            Redo of <span className="font-mono">{review.redoOf}</span>; the original is kept at{" "}
-            <span className="font-mono">refs/thelibrary/replaced/{review.redoOf}</span>.
+            Redo of <span className="font-mono">{review.redoOf}</span>
+            {review.redoOfPending === true ? (
+              <>; the original is still pending (this redo was cut short before archiving it): check this one, then reject the original.</>
+            ) : review.redoOfPending === false ? (
+              <>
+                ; the original is no longer pending (archived at <span className="font-mono">refs/thelibrary/replaced/{review.redoOf}</span> unless
+                it was accepted or rejected).
+              </>
+            ) : (
+              "."
+            )}
           </p>
         )}
         {outcome?.kind === "error" && (

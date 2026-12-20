@@ -130,6 +130,37 @@ describe("dream review API", () => {
     expect((await fetch(`${baseUrl}/dream/reviews/${id}`)).status).toBe(200);
   }, 30_000);
 
+  it("acts on a review only while it is at the commit the caller saw (sha), 409 changed otherwise", async () => {
+    const id = await makeReview();
+    const seen = (await (await fetch(`${baseUrl}/dream/reviews/${id}`)).json()).sha as string;
+    expect(seen).toMatch(/^[0-9a-f]{40}$/);
+    const post = (action: string, body: unknown) =>
+      fetch(`${baseUrl}/dream/reviews/${id}/${action}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const stale = "0".repeat(40);
+
+    expect((await post("accept", { sha: "nope" })).status).toBe(400);
+    for (const action of ["accept", "reject", "redo"]) {
+      const res = await post(action, { sha: stale });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ ok: false, reason: "changed" });
+    }
+    const all = await fetch(`${baseUrl}/dream/reviews/accept-all`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: [id], shas: { [id]: stale } }),
+    });
+    expect(await all.json()).toMatchObject({ ok: true, accepted: 0, skipped: 1 });
+    expect(existsSync(path.join(root, "hub.md"))).toBe(false);
+
+    const res = await post("accept", { sha: seen });
+    expect(res.status).toBe(200);
+    expect(existsSync(path.join(root, "hub.md"))).toBe(true);
+  }, 30_000);
+
   it("returns 404 for unknown reviews", async () => {
     expect((await fetch(`${baseUrl}/dream/reviews/20990101-000000`)).status).toBe(404);
     expect((await fetch(`${baseUrl}/dream/reviews/20990101-000000/diff`)).status).toBe(404);

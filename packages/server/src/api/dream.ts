@@ -14,6 +14,22 @@ import { getDreamStatus, startDreamNow } from "../dreamer.js";
  *
  * All routes sit under /api, so AUTH_TOKEN protects them when set.
  */
+/** A full commit id (sha-1 or sha-256). */
+const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+
+/**
+ * The optional {"sha": "<tip>"} of a single-review action: the review's tip
+ * commit as the caller saw it (DreamReview.sha). Undefined when absent; null
+ * when malformed.
+ */
+function bodySha(body: unknown): string | undefined | null {
+  const sha = (body as { sha?: unknown } | undefined)?.sha;
+  if (sha === undefined) return undefined;
+  return typeof sha === "string" && SHA.test(sha) ? sha : null;
+}
+
+const BAD_SHA = { ok: false, reason: "bad_request", error: 'sha must be the full commit id of the review (its "sha" field)' };
+
 export function dreamRouter(kb: KnowledgeBase, label: string | null = null): Router {
   const router = express.Router();
   // Reviews are git branches; without autocommit there are none.
@@ -79,6 +95,16 @@ export function dreamRouter(kb: KnowledgeBase, label: string | null = null): Rou
     const r = reviews();
     if (!r) return void res.status(404).json({ ok: false, reason: "not_found", error: "reviews need GIT_AUTOCOMMIT=true" });
     const ids = (req.body as { ids?: unknown } | undefined)?.ids;
+    // Optional {"shas": {"<id>": "<tip>"}}: merge each only if it is still the review that was shown.
+    const shas = (req.body as { shas?: unknown } | undefined)?.shas ?? {};
+    if (
+      typeof shas !== "object" ||
+      shas === null ||
+      Array.isArray(shas) ||
+      !Object.values(shas).every((x) => typeof x === "string" && SHA.test(x))
+    ) {
+      return void res.status(400).json({ ...BAD_SHA, error: 'shas must map review ids to their full commit ids: {"<id>": "<sha>"}' });
+    }
     if (!Array.isArray(ids) || ids.length === 0 || ids.length > 1000 || !ids.every((x) => typeof x === "string" && x)) {
       return void res.status(400).json({
         ok: false,
@@ -87,7 +113,7 @@ export function dreamRouter(kb: KnowledgeBase, label: string | null = null): Rou
       });
     }
     try {
-      res.json({ ok: true, ...(await r.acceptAll(ids as string[])) });
+      res.json({ ok: true, ...(await r.acceptAll(ids as string[], shas as Record<string, string>)) });
     } catch (err) {
       res.status(500).json({ ok: false, reason: "error", message: (err as Error).message });
     }
@@ -115,10 +141,13 @@ export function dreamRouter(kb: KnowledgeBase, label: string | null = null): Rou
   });
 
   /** Merge the review into the live memory. 409 when the dream and the live memory changed the same concept. */
-  router.post("/dream/reviews/:id/accept", async (req, res) => {
+  /** Optional body {"sha": "<tip>"}: 409 "changed" unless the review is still at that commit. */
+  router.post("/dream/reviews/:id/accept", express.json(), async (req, res) => {
     const r = reviews();
     if (!r) return void res.status(404).json({ error: "no such review" });
-    const result = await r.accept(req.params.id);
+    const sha = bodySha(req.body);
+    if (sha === null) return void res.status(400).json(BAD_SHA);
+    const result = await r.accept(req.params.id, sha);
     if (result.ok) return void res.json(result);
     const status = result.reason === "not_found" ? 404 : result.reason === "error" ? 500 : 409;
     res.status(status).json(result);
@@ -134,19 +163,34 @@ export function dreamRouter(kb: KnowledgeBase, label: string | null = null): Rou
    * or obsolete: the original was accepted or rejected meanwhile and the redo
    * was discarded). An approval route.
    */
-  router.post("/dream/reviews/:id/redo", async (req, res) => {
+  router.post("/dream/reviews/:id/redo", express.json(), async (req, res) => {
     const r = reviews();
     if (!r) return void res.status(404).json({ ok: false, reason: "not_found" });
-    const result = await r.redo(req.params.id, (instruction, redoOf, redoRoot) => proposeMutation(kb, instruction, { redoOf, redoRoot }));
+    const sha = bodySha(req.body);
+    if (sha === null) return void res.status(400).json(BAD_SHA);
+    const result = await r.redo(
+      req.params.id,
+      (instruction, redoOf, redoRoot) => proposeMutation(kb, instruction, { redoOf, redoRoot }),
+      sha
+    );
     if (result.ok) return void res.json(result);
     const status =
       result.reason === "not_found" ? 404 : result.reason === "error" || result.reason === "failed" ? 500 : 409;
     res.status(status).json(result);
   });
 
-  /** Discard the review. */
-  router.post("/dream/reviews/:id/reject", async (req, res) => {
-    const rejected = (await reviews()?.reject(req.params.id)) ?? false;
+  /** Discard the review. Optional body {"sha": "<tip>"}: 409 "changed" unless it is still at that commit. */
+  router.post("/dream/reviews/:id/reject", express.json(), async (req, res) => {
+    const sha = bodySha(req.body);
+    if (sha === null) return void res.status(400).json(BAD_SHA);
+    const rejected = (await reviews()?.reject(req.params.id, sha)) ?? false;
+    if (rejected === "changed") {
+      return void res.status(409).json({
+        ok: false,
+        reason: "changed",
+        error: "This review is not the one you saw (another review now has this id). Nothing was rejected; reload the list.",
+      });
+    }
     if (!rejected) return void res.status(404).json({ error: "no such review" });
     res.json({ ok: true, rejected: `dream/${req.params.id}` });
   });
