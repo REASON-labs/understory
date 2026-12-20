@@ -611,6 +611,13 @@ curl -X POST localhost:3800/api/dream/reviews/<id>/redo     # redo a proposal on
   per proposal; closing the browser does not stop it), and review summaries
   now carry the readable instruction copy, up to 20000 characters, in
   `/api/dream/status` and on every card.
+  A redo that archives its original while a forget is running can leave that
+  original's archive ref behind; it cannot be accepted if it cites or mentions
+  the forgotten source, and you can delete it by hand with
+  `git -C <bundle> update-ref -d refs/thelibrary/replaced/<id>`.
+  If you reject a redo in the moment before the redo finishes, the original is
+  still archived (neither is pending); nothing is lost: restore it with the
+  `git branch` recipe above.
 - Merge all and Redo are approval routes, like Accept.
 - The dream's trace is kept in the live `.traces/` either way.
 - Pending reviews also show under `reviews` in `/api/dream/status`, and the
