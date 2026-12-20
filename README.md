@@ -544,7 +544,9 @@ curl localhost:3800/api/dream/reviews                       # pending reviews: s
 curl localhost:3800/api/dream/reviews/<id>/diff             # the changes, as a plain-text diff
 curl -X POST localhost:3800/api/dream/reviews/<id>/accept   # merge into the live memory
 curl -X POST localhost:3800/api/dream/reviews/<id>/reject   # discard
-curl -X POST localhost:3800/api/dream/reviews/accept-all     # Merge all: accept every pending review, oldest first
+curl -X POST -H 'Content-Type: application/json' -d '{"ids":["<id>","<id>"]}' \
+  localhost:3800/api/dream/reviews/accept-all                # Merge all: accept these, oldest first
+curl localhost:3800/api/dream/replaced                       # originals a redo archived (read-only)
 curl -X POST localhost:3800/api/dream/reviews/<id>/redo     # redo a proposal on current notes (a new review)
 ```
 
@@ -576,8 +578,16 @@ curl -X POST localhost:3800/api/dream/reviews/<id>/redo     # redo a proposal on
   pending reviews: once the new proposal exists, the original is archived:
   its branch moves to `refs/thelibrary/replaced/<id>`, so it is no longer
   listed or acceptable, but nothing is lost. `GET /api/dream/replaced` lists
-  the archived originals (read-only). To bring one back as a pending review:
+  the archived originals (read-only; any token that can read). To bring one
+  back as a pending review, first accept or reject its redo, then run
   `git -C <bundle> branch dream/<id> refs/thelibrary/replaced/<id> && git -C <bundle> update-ref -d refs/thelibrary/replaced/<id>`.
+  The link is the `redoOf` in the redo's own commit: while a pending proposal
+  redoes another pending one (a restore done too early, or a crash mid-redo),
+  the original is marked `replacedBy`, Accept refuses it (`409`, `replaced`),
+  Merge all skips it, and it cannot be redone again; the web UI shows
+  "Replaced by …: check it, then Reject this" with no Accept or Redo. If the
+  archive step fails (for example the ref already exists), the new proposal is
+  discarded and the original kept.
   If the original is accepted or rejected while the redo runs, the new
   proposal is discarded (`409`, `obsolete`). A proposal cannot be accepted
   while its redo is running (`busy`; Merge all skips it). A failed re-run, or
@@ -731,7 +741,7 @@ The trail is tool-managed and append-only (a model can't overwrite or null it), 
 - Concepts with mixed provenance, or that link to a deleted concept, are rewritten by an internal agent (transactional; if it fails nothing changes). Known excerpts are checked afterwards and flagged if still present.
 - `sources` and `history` entries for the forgotten material are stripped, `log.md` bullets linking to deleted concepts are removed, and run traces that cited or touched affected concepts are deleted (they store instruction and answer text). Caches are cleared.
 - The source is **tombstoned** in `.forgotten.json` (hashes only), so writes citing it are refused afterwards, including from dream passes. `memory_add` / `memory_update` also refuse input that merely *mentions* a forgotten URL or bundle path, so re-adding the fact uncited doesn't slip through. To allow a source again, delete its hash entry from `.forgotten.json`.
-- **Pending dream reviews** (`DREAM_MODE=review` branches) hold a full copy of the bundle from before the forget, so accepting one later could merge derived material back in. `memory_forget` lists and rejects the pending reviews that change an affected concept or cite a forgotten source, and accepting any dream refuses (`forgotten`) if a changed concept cites or mentions a forgotten source. Dreams re-run, so a rejected review costs one pass.
+- **Pending dream reviews** (`DREAM_MODE=review` branches) hold a full copy of the bundle from before the forget, so accepting one later could merge derived material back in. `memory_forget` lists and rejects the pending reviews that change an affected concept or cite a forgotten source, and accepting any dream refuses (`forgotten`) if a changed concept cites or mentions a forgotten source. Dreams re-run, so a rejected review costs one pass. Proposals a redo archived (`refs/thelibrary/replaced/<id>`) get the same test, and the matching refs are deleted on apply (listed under `replacedProposals` in the plan), so a restore cannot bring the material back either.
 - **Not erased:** git history still contains earlier versions. If that matters, rewrite history separately (e.g. `git filter-repo`) after forgetting.
 
 This design mirrors the pattern in Karpathy's [LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) (index.md + log.md, create-vs-enrich, lint for orphans). Deferred from that pattern until scale warrants: an explicit page-type schema, and hybrid FTS5+embedding search (the naive scan in `search.ts` is fine into the low thousands of concepts).

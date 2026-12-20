@@ -35,7 +35,7 @@ export function ReviewsView({
   const batchConflicts = new Map(
     (batch ?? []).flatMap((b) => (b.status === "conflict" && pendingIds.has(b.id) ? [[b.id, b.conflicts] as const] : []))
   );
-  const redoable = status.reviews.filter((r) => r.kind === "proposal" && batchConflicts.has(r.id));
+  const redoable = status.reviews.filter((r) => r.kind === "proposal" && !r.replacedBy && batchConflicts.has(r.id));
 
   const mergeAll = async () => {
     // Only what is on screen: a review that arrives after this is not merged unseen.
@@ -88,6 +88,7 @@ export function ReviewsView({
       }
       if (redoRun.current !== run) break; // dismissed while this one ran
       setRedoAll({ done: i + 1, total: ids.length, failed: [...failed], running: i + 1 < ids.length });
+      onChanged(); // the archived original leaves the list as it goes
     }
     onChanged();
   };
@@ -305,7 +306,7 @@ function ReviewCard({
         onMemoryChanged();
       } else if (result.reason === "conflict") {
         setOutcome({ kind: "error", text: conflictText(review), conflicts: result.conflicts, conflict: true });
-      } else if (result.reason === "busy") {
+      } else if (result.reason === "busy" || result.reason === "replaced") {
         setOutcome({ kind: "error", text: result.message });
       } else if (result.reason === "forgotten") {
         setOutcome({ kind: "error", text: result.message, conflicts: result.files });
@@ -397,7 +398,7 @@ function ReviewCard({
           </div>
           {outcome?.kind !== "accepted" && outcome?.kind !== "redone" && (
             <div className="flex shrink-0 gap-2">
-              {review.kind === "proposal" && outcome?.kind === "error" && outcome.conflict && (
+              {review.kind === "proposal" && !review.replacedBy && outcome?.kind === "error" && outcome.conflict && (
                 <button
                   onClick={redo}
                   disabled={busy}
@@ -414,13 +415,15 @@ function ReviewCard({
               >
                 Reject
               </button>
-              <button
-                onClick={accept}
-                disabled={busy}
-                className="rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
-              >
-                {busy ? "Working…" : "Accept"}
-              </button>
+              {!review.replacedBy && (
+                <button
+                  onClick={accept}
+                  disabled={busy}
+                  className="rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
+                >
+                  {busy ? "Working…" : "Accept"}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -462,6 +465,11 @@ function ReviewCard({
             Redone: a new proposal (<span className="font-mono">{outcome.id}</span>) waits for you to accept it. This one is
             archived at <span className="font-mono">refs/thelibrary/replaced/{review.id}</span>.
           </div>
+        )}
+        {review.replacedBy && (
+          <p className="mt-2 text-xs text-amber-300/80">
+            Replaced by <span className="font-mono">{review.replacedBy}</span>: check it, then Reject this.
+          </p>
         )}
         {review.redoOf && (
           <p className="mt-2 text-xs text-zinc-500">

@@ -185,6 +185,14 @@ describe("with AUTH_TOKEN_APPROVE set", () => {
     expect(await res.json()).toMatchObject({ ok: false, reason: "not_a_proposal" });
   }, 30_000);
 
+  it("lists archived originals for any token that can read (approval and read-only included)", async () => {
+    for (const token of [FULL, RO, APPROVE]) {
+      const res = await get("/api/dream/replaced", token);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual([]);
+    }
+  });
+
   it("lets the approval token read, but not write through other routes", async () => {
     expect((await get("/api/tree", APPROVE)).status).toBe(200);
     const chat = await fetch(`${base}/api/chat`, {

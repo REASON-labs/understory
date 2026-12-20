@@ -346,6 +346,77 @@ describe("redo a proposal on current notes", () => {
     expect(await exists("billing.md")).toBe(false);
   });
 
+  /** Bring an archived original back as a pending review (the README's restore line). */
+  const restore = (id: string) => {
+    execFileSync("git", ["-C", root, "branch", `dream/${id}`, `refs/thelibrary/replaced/${id}`]);
+    execFileSync("git", ["-C", root, "update-ref", "-d", `refs/thelibrary/replaced/${id}`]);
+  };
+
+  it("repro (a): an original restored while its redo is pending is marked and never merged alongside it", async () => {
+    const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    const reviews = new DreamReviews(kb);
+    const b = await reviews.redo(a, proposer(writes("/billing-2.md")).fn);
+    if (!b.ok) throw new Error(JSON.stringify(b));
+    restore(a);
+
+    expect((await reviews.list()).find((r) => r.id === a)).toMatchObject({ replacedBy: b.id });
+    expect(await reviews.accept(a)).toMatchObject({ ok: false, reason: "replaced", by: b.id });
+    const result = await reviews.acceptAll([a, b.id]);
+
+    expect(result.results).toMatchObject([
+      { id: a, status: "skipped" },
+      { id: b.id, status: "accepted" },
+    ]);
+    expect(await exists("billing.md")).toBe(false);
+    expect(await exists("billing-2.md")).toBe(true);
+  });
+
+  it("repro (b): a restored original cannot be redone again while its redo is pending", async () => {
+    const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    const reviews = new DreamReviews(kb);
+    const b = await reviews.redo(a, proposer(writes("/billing-2.md")).fn);
+    if (!b.ok) throw new Error(JSON.stringify(b));
+    restore(a);
+    const p = proposer(writes("/billing-3.md"));
+
+    expect(await reviews.redo(a, p.fn)).toMatchObject({ ok: false, reason: "already_redone" });
+    expect(p.asked).toEqual([]);
+    expect((await reviews.list()).filter((r) => r.redoOf === a).map((r) => r.id)).toEqual([b.id]);
+  });
+
+  it("repro (c): a redo cut short before the archive step (crash) still blocks the original", async () => {
+    const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    // What a crash leaves: the redo's branch exists, the original was never archived.
+    const b = (
+      await runInDreamWorktree(kb, async (w) => {
+        await w.writeConcept("/billing-2.md", fm("billing-2"), "# /billing-2.md\n", "Wrote billing-2.");
+        return { keep: true, title: `${PROPOSAL_TITLE_PREFIX} 1 concept(s): billing again`, body: proposalBody("Wrote billing-2.", "add billing", a) };
+      })
+    ).branch!.slice("dream/".length);
+    const reviews = new DreamReviews(kb);
+
+    expect(await reviews.accept(a)).toMatchObject({ ok: false, reason: "replaced", by: b });
+    const result = await reviews.acceptAll([a, b]);
+
+    expect(result.results).toMatchObject([
+      { id: a, status: "skipped" },
+      { id: b, status: "accepted" },
+    ]);
+    expect(await exists("billing.md")).toBe(false);
+  });
+
+  it("discards the redo, keeps the original and does not throw when the archive ref already exists", async () => {
+    const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    const head = sha("HEAD");
+    execFileSync("git", ["-C", root, "update-ref", `refs/thelibrary/replaced/${a}`, head]);
+
+    const result = await new DreamReviews(kb).redo(a, proposer(writes("/billing-2.md")).fn);
+
+    expect(result).toMatchObject({ ok: false, reason: "error" });
+    expect(branches()).toEqual([`dream/${a}`]);
+    expect(sha(`refs/thelibrary/replaced/${a}`)).toBe(head);
+  });
+
   it("ignores redo links on dreams", async () => {
     const prop = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
     // A dream whose body happens to end in a well-formed redo tail naming the proposal.
