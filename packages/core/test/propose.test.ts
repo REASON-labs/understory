@@ -183,6 +183,20 @@ describe("redo a proposal on current notes", () => {
     expect(await exists("billing.md")).toBe(false);
   });
 
+  it("reads a markdown instruction back through git with its # lines intact", async () => {
+    const md = "# Billing\n\nRuns on the 1st.  \n\n\n\n## Notes\n#hashtag line\n- item";
+    const old = (await proposeMutation(kb, md, {}, writes("/billing.md"))).review!.id;
+    const p = proposer(writes("/billing.md"));
+
+    const result = await new DreamReviews(kb).redo(old, p.fn);
+
+    expect(result.ok).toBe(true);
+    // git trims trailing spaces and runs of blank lines in commit messages; the words and # lines survive.
+    expect(p.asked[0]).toContain("# Billing");
+    expect(p.asked[0]).toContain("## Notes\n#hashtag line\n- item");
+    expect(p.asked[0].replace(/\s+/g, " ")).toBe(md.replace(/\s+/g, " "));
+  });
+
   it("keeps the old review when the re-run fails or changes nothing", async () => {
     const old = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
     const failing = (async () => ({ ok: false, status: "failed", error: "model died" })) as never;

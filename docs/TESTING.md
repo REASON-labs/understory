@@ -561,7 +561,7 @@ stop_server s12c
 - **G2c-d** accept with the approval token answers **200** and the last grep finds the fact. PASS.
 - **G2c-e** restart with `GIT_AUTOCOMMIT=false`: the startup log warns, and `memory_add` with `proptok` answers `Cannot propose: … GIT_AUTOCOMMIT=true`. PASS.
 
-**G2c-f Merge all and Redo.** Uses the model three times. Make two proposals on the same fact, then change it live:
+**G2c-f Merge all and Redo.** Uses the model three times. Make two proposals on the same fact (the second may clash with the first once that is merged):
 ```bash
 cp -a $WORK/synthetic-template $WORK/s12f
 start_server s12f 3832 $WORK/s12f AUTH_TOKEN=fulltok AUTH_TOKEN_APPROVE=apptok AUTH_TOKEN_PROPOSE=proptok GIT_AUTOCOMMIT=true

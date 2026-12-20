@@ -322,10 +322,17 @@ function ReviewCard({
         setOutcome({ kind: "redone", id: result.id });
         onChanged();
       } else {
-        setOutcome({ kind: "error", text: `Not redone: ${"message" in result ? result.message : "this review no longer exists."}` });
+        // Still in conflict: keep the paths and the Redo button.
+        const conflicts = outcome?.kind === "error" ? outcome.conflicts : undefined;
+        setOutcome({
+          kind: "error",
+          text: `Not redone: ${"message" in result ? result.message : "this review no longer exists."}`,
+          conflicts,
+          conflict: result.reason !== "not_found",
+        });
       }
     } catch (e) {
-      setOutcome({ kind: "error", text: String(e) });
+      setOutcome({ kind: "error", text: String(e), conflicts: outcome?.kind === "error" ? outcome.conflicts : undefined, conflict: true });
     } finally {
       setBusy(false);
     }
@@ -348,7 +355,8 @@ function ReviewCard({
     }
   };
 
-  const [summary, signals] = splitSignals(review.summary);
+  // A proposal body ends with an "Instruction-End: ..." bookkeeping line (for redo); not worth showing.
+  const [summary, signals] = splitSignals(review.summary.replace(/\n*Instruction-End: .*\s*$/, ""));
 
   return (
     <div className="rounded-xl border border-zinc-800 bg-zinc-900/60">
