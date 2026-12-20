@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { api, type AcceptResult, type DreamReview, type DreamStatus } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { api, type AcceptAllItem, type AcceptResult, type DreamReview, type DreamStatus } from "../api";
 import { DreamHistory } from "./DreamHistory";
 
 /**
@@ -20,19 +20,140 @@ export function ReviewsView({
   onMemoryChanged: () => void;
   onNavigate: (path: string) => void;
 }) {
+  const [batch, setBatch] = useState<AcceptAllItem[] | null>(null);
+  /** The tip commit of each review Merge all was sent (results are matched to cards by it, not by id). */
+  const [batchShas, setBatchShas] = useState<Record<string, string>>({});
+  const [batchError, setBatchError] = useState<string | null>(null);
+  const [merging, setMerging] = useState(false);
+  /** Progress and results of "Redo all conflicting". */
+  const [redoAll, setRedoAll] = useState<RedoAllState | null>(null);
+  /** Bumped by Dismiss: a running "Redo all conflicting" stops before its next proposal and stops reporting. */
+  const redoRun = useRef(0);
+  // Leaving the view stops a running "Redo all conflicting" before its next proposal.
+  useEffect(() => () => void redoRun.current++, []);
+
   if (!status) return <p className="p-6 text-sm text-zinc-500">Loading…</p>;
+
+  /** A review's identity on screen: its tip commit (an id can be reused by a later review), or its id from older servers. */
+  const cardKey = (r: DreamReview) => r.sha ?? r.id;
+  const pendingKeys = new Set(status.reviews.map(cardKey));
+  /** Conflicts Merge all found, for reviews still pending, by the commit that was merged (not the id). */
+  const batchConflicts = new Map(
+    (batch ?? []).flatMap((b) => {
+      const key = batchShas[b.id] ?? b.id;
+      return b.status === "conflict" && pendingKeys.has(key) ? [[key, b.conflicts] as const] : [];
+    })
+  );
+  const redoable = status.reviews.filter((r) => r.kind === "proposal" && !r.replacedBy && batchConflicts.has(cardKey(r)));
+  /** Merge all offers only what it could merge: a review replaced by a redo is always skipped. */
+  const mergeable = status.reviews.filter((r) => !r.replacedBy);
+
+  const mergeAll = async () => {
+    // Only what is on screen: a review that arrives after this is not merged unseen.
+    const ids = mergeable.map((r) => r.id);
+    const shas = Object.fromEntries(mergeable.filter((r) => r.sha).map((r) => [r.id, r.sha!]));
+    if (
+      !window.confirm(
+        `Merge all ${ids.length} pending review(s) shown here into your live memory, oldest first? ` +
+          "Each is merged as Accept would; any that clash with your current notes are left as they are."
+      )
+    )
+      return;
+    setMerging(true);
+    setBatchError(null);
+    setRedoAll(null);
+    try {
+      const result = await api.acceptAllReviews(ids, shas);
+      if (result.ok) {
+        setBatchShas(shas);
+        setBatch(result.results);
+        if (result.accepted > 0) onMemoryChanged();
+      } else {
+        setBatchError(`Not merged: ${result.message ?? result.error ?? JSON.stringify(result)}`);
+      }
+    } catch (e) {
+      setBatchError(String(e));
+    } finally {
+      setMerging(false);
+      onChanged();
+    }
+  };
+
+  const redoAllConflicting = async () => {
+    const shown = redoable.map((r) => ({ id: r.id, sha: r.sha }));
+    if (
+      !window.confirm(
+        `Redo ${shown.length} conflicting proposal(s) on your current notes? Each runs the agent again (one at a time), ` +
+          "and each lands as a new review for you to accept; nothing is applied directly. Each original that is redone is archived, no longer pending."
+      )
+    )
+      return;
+    const failed: string[] = [];
+    const archived: string[] = [];
+    const landed: string[] = [];
+    const run = ++redoRun.current;
+    const total = shown.length;
+    setRedoAll({ done: 0, total, failed, archived, landed, running: true });
+    for (let i = 0; i < total; i++) {
+      if (redoRun.current !== run) break; // dismissed
+      const { id, sha } = shown[i];
+      try {
+        const r = await api.redoReview(id, sha);
+        if (!r.ok) failed.push(`${id}: ${"message" in r ? r.message : r.reason}`);
+        else if (r.landed) landed.push(id);
+        else if (r.archived) archived.push(id);
+        else failed.push(`${id}: redone as ${r.id}, but the server did not confirm the original was archived; check it.`);
+      } catch (e) {
+        failed.push(`${id}: ${String(e)}`);
+      }
+      if (redoRun.current !== run) break; // dismissed while this one ran
+      setRedoAll({ done: i + 1, total, failed: [...failed], archived: [...archived], landed: [...landed], running: i + 1 < total });
+      onChanged(); // the archived original leaves the list as it goes
+    }
+    onChanged();
+  };
+
   return (
     <div className="mx-auto max-w-4xl p-6">
-      <h1 className="mb-2 text-2xl font-bold">Reviews</h1>
+      <div className="mb-2 flex items-center gap-3">
+        <h1 className="flex-1 text-2xl font-bold">Reviews</h1>
+        {mergeable.length > 0 && (
+          <button
+            onClick={mergeAll}
+            disabled={merging || redoAll?.running === true}
+            className="rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
+          >
+            {merging ? "Merging…" : `Merge all (${mergeable.length})`}
+          </button>
+        )}
+      </div>
       <ModeLine status={status} />
+      {batchError && (
+        <div className="mt-4 rounded-lg border border-red-900 bg-red-950/40 p-3 text-sm text-red-200">{batchError}</div>
+      )}
+      {batch && (
+        <BatchSummary
+          batch={batch}
+          redoable={redoable.length}
+          redoAll={redoAll}
+          onRedoAll={redoAllConflicting}
+          onDismiss={() => {
+            redoRun.current++;
+            setBatch(null);
+            setRedoAll(null);
+          }}
+        />
+      )}
       {status.reviews.length === 0 ? (
         <p className="mt-6 text-sm text-zinc-500">No pending reviews.</p>
       ) : (
         <div className="mt-6 space-y-6">
           {status.reviews.map((r) => (
             <ReviewCard
-              key={r.id}
+              // By commit: a reused id is another review, so its card starts fresh (diff, outcome).
+              key={r.sha ?? r.id}
               review={r}
+              batchConflicts={batchConflicts.get(cardKey(r))}
               onChanged={onChanged}
               onMemoryChanged={onMemoryChanged}
               onNavigate={onNavigate}
@@ -41,6 +162,99 @@ export function ReviewsView({
         </div>
       )}
       <DreamHistory status={status} onChanged={onChanged} onMemoryChanged={onMemoryChanged} />
+    </div>
+  );
+}
+
+/** What Merge all did: how many merged, which need a redo, and any errors. */
+function BatchSummary({
+  batch,
+  redoable,
+  redoAll,
+  onRedoAll,
+  onDismiss,
+}: {
+  batch: AcceptAllItem[];
+  /** Conflicting proposals still pending (each can be redone). */
+  redoable: number;
+  redoAll: RedoAllState | null;
+  onRedoAll: () => void;
+  onDismiss: () => void;
+}) {
+  const merged = batch.filter((b) => b.status === "accepted").length;
+  const conflicting = batch.filter((b) => b.status === "conflict");
+  const proposals = conflicting.filter((b) => b.kind === "proposal").length;
+  const dreams = conflicting.length - proposals;
+  const errors = batch.filter(
+    (b): b is Extract<AcceptAllItem, { status: "error" | "forgotten" }> => b.status === "error" || b.status === "forgotten"
+  );
+  const skipped = batch.filter((b): b is Extract<AcceptAllItem, { status: "skipped" }> => b.status === "skipped");
+  return (
+    <div className="mt-4 rounded-lg border border-zinc-800 bg-zinc-900/60 p-3 text-sm text-zinc-300">
+      <div className="flex items-start gap-3">
+        <p className="flex-1">
+          <span className="text-emerald-300">{merged} merged</span>
+          {proposals > 0 && <>, <span className="text-amber-300">{proposals} need a redo</span> (they clash with your current notes)</>}
+          {dreams > 0 && (
+            <>
+              , <span className="text-amber-300">{dreams} dream(s) clash</span>: reject them; the next dream runs against your current notes
+            </>
+          )}
+          {skipped.length > 0 && <>, {skipped.length} skipped</>}
+          {errors.length > 0 && <>, <span className="text-red-300">{errors.length} error(s)</span></>}.
+          {batch.length === 0 && " Nothing was pending."}
+        </p>
+        {redoable > 0 && !redoAll?.running && (
+          <button
+            onClick={onRedoAll}
+            className="shrink-0 rounded-lg border border-amber-700 px-3 py-1.5 text-sm text-amber-200 hover:bg-amber-950/60"
+          >
+            Redo all conflicting ({redoable})
+          </button>
+        )}
+        <button onClick={onDismiss} className="shrink-0 text-xs text-zinc-500 underline hover:text-zinc-300">
+          Dismiss
+        </button>
+      </div>
+      {errors.length > 0 && (
+        <ul className="mt-2 list-inside list-disc text-xs text-red-200">
+          {errors.map((e) => (
+            <li key={e.id}>
+              <span className="font-mono">{e.id}</span>: {e.message}
+            </li>
+          ))}
+        </ul>
+      )}
+      {skipped.length > 0 && (
+        <ul className="mt-2 list-inside list-disc text-xs text-zinc-400">
+          {skipped.map((e) => (
+            <li key={e.id}>
+              <span className="font-mono">{e.id}</span>: {e.message}
+            </li>
+          ))}
+        </ul>
+      )}
+      {redoAll && (
+        <div className="mt-2 text-xs text-zinc-400">
+          {redoAll.running
+            ? `Redoing ${redoAll.done + 1} of ${redoAll.total}… each is a full agent run.`
+            : [
+                `Redid ${redoAll.archived.length} of ${redoAll.total}` +
+                  (redoAll.archived.length > 0
+                    ? `; the new proposals wait below for you to accept, and these originals are archived (refs/thelibrary/replaced/<id>): ${redoAll.archived.join(", ")}.`
+                    : "."),
+                redoAll.landed.length > 0 ? ` Already accepted earlier: ${redoAll.landed.join(", ")}.` : "",
+                redoAll.failed.length > 0 ? ` Not redone (still pending, unchanged unless the message says otherwise): ${redoAll.failed.length}.` : "",
+              ].join("")}
+          {redoAll.failed.length > 0 && (
+            <ul className="mt-1 list-inside list-disc text-red-200">
+              {redoAll.failed.map((f) => (
+                <li key={f}>{f}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -74,15 +288,42 @@ function ModeLine({ status }: { status: DreamStatus }) {
   );
 }
 
-type Outcome = { kind: "accepted"; result: Extract<AcceptResult, { ok: true }> } | { kind: "error"; text: string; conflicts?: string[] };
+/** Progress of "Redo all conflicting": which redos archived their original, which had already landed, which failed. */
+type RedoAllState = { done: number; total: number; failed: string[]; archived: string[]; landed: string[]; running: boolean };
+
+/** Redo refusals that another try cannot change: the Redo button is not offered again. */
+const FINAL_REDO_REFUSALS = new Set([
+  "not_found",
+  "not_a_proposal",
+  "no_instruction",
+  "truncated",
+  "already_redone",
+  "changed",
+  "already_merged",
+  "forgotten",
+]);
+
+type Outcome =
+  | { kind: "accepted"; result: Extract<AcceptResult, { ok: true }> }
+  | { kind: "error"; text: string; conflicts?: string[]; conflict?: boolean }
+  | { kind: "redone"; id: string; landed?: boolean };
+
+function conflictText(review: DreamReview): string {
+  return review.kind === "proposal"
+    ? "Not merged: you changed the same concept(s) since this proposal was made. Nothing was changed. Redo it on your current notes, reject it, or merge the branch by hand."
+    : "Not merged: you changed the same concept(s) since this dream ran. Nothing was changed. Reject it (the next dream runs against your current notes), or merge the branch by hand.";
+}
 
 function ReviewCard({
   review,
+  batchConflicts,
   onChanged,
   onMemoryChanged,
   onNavigate,
 }: {
   review: DreamReview;
+  /** Concepts Merge all found in conflict for this review, if it did. */
+  batchConflicts?: string[];
   onChanged: () => void;
   onMemoryChanged: () => void;
   onNavigate: (path: string) => void;
@@ -101,16 +342,18 @@ function ReviewCard({
     if (!window.confirm(`Merge this ${review.kind === "proposal" ? "proposal" : "dream"} into your live memory? It changes ${n} concept(s).`)) return;
     setBusy(true);
     try {
-      const result = await api.acceptReview(review.id);
+      const result = await api.acceptReview(review.id, review.sha);
       if (result.ok) {
         setOutcome({ kind: "accepted", result });
         onMemoryChanged();
       } else if (result.reason === "conflict") {
-        setOutcome({
-          kind: "error",
-          text: "Not merged: you changed the same concept(s) since this dream ran. Nothing was changed. Reject it, or merge the branch by hand.",
-          conflicts: result.conflicts,
-        });
+        setOutcome({ kind: "error", text: conflictText(review), conflicts: result.conflicts, conflict: true });
+      } else if (result.reason === "busy" || result.reason === "replaced") {
+        setOutcome({ kind: "error", text: result.message });
+        onChanged(); // the list now shows why (replacedBy, or the redo running)
+      } else if (result.reason === "changed" || result.reason === "already_merged") {
+        setOutcome({ kind: "error", text: result.message });
+        onChanged();
       } else if (result.reason === "forgotten") {
         setOutcome({ kind: "error", text: result.message, conflicts: result.files });
       } else if (result.reason === "not_found") {
@@ -128,11 +371,50 @@ function ReviewCard({
     }
   };
 
-  const reject = async () => {
-    if (!window.confirm("Discard this dream? Its changes are deleted and never reach your memory.")) return;
+  // Merge all found this review in conflict: show it as a single Accept would.
+  useEffect(() => {
+    if (batchConflicts) setOutcome({ kind: "error", text: conflictText(review), conflicts: batchConflicts, conflict: true });
+  }, [batchConflicts, review.kind]);
+
+  const redo = async () => {
+    if (
+      !window.confirm(
+        "Run this proposal's instruction again on your current notes? It lands as a new proposal for you to accept, and this one is archived (kept at refs/thelibrary/replaced/, no longer pending). Nothing is applied directly."
+      )
+    )
+      return;
     setBusy(true);
     try {
-      const result = await api.rejectReview(review.id);
+      const result = await api.redoReview(review.id, review.sha);
+      if (result.ok) {
+        setOutcome({ kind: "redone", id: result.id, landed: result.landed === true });
+        onChanged();
+      } else {
+        // Still in conflict: keep the paths and the Redo button.
+        const conflicts = outcome?.kind === "error" ? outcome.conflicts : undefined;
+        setOutcome({
+          kind: "error",
+          text: `Not redone: ${"message" in result ? result.message : "this review no longer exists."}`,
+          conflicts,
+          // Offer Redo again only when another try could work, not after a final refusal.
+          conflict: !FINAL_REDO_REFUSALS.has(result.reason),
+        });
+        // Not the review shown, or merged already: reload so the card shows what is there now.
+        if (result.reason === "changed" || result.reason === "already_merged") onChanged();
+      }
+    } catch (e) {
+      setOutcome({ kind: "error", text: String(e), conflicts: outcome?.kind === "error" ? outcome.conflicts : undefined, conflict: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reject = async () => {
+    const what = review.kind === "proposal" ? "proposal" : "dream";
+    if (!window.confirm(`Discard this ${what}? Its changes are deleted and never reach your memory.`)) return;
+    setBusy(true);
+    try {
+      const result = await api.rejectReview(review.id, review.sha);
       if ("error" in result) {
         setOutcome({ kind: "error", text: `Not rejected: ${result.error}` });
         setBusy(false);
@@ -164,8 +446,18 @@ function ReviewCard({
               {review.title.replace(/^dream: (review|proposal): /, "")}
             </div>
           </div>
-          {outcome?.kind !== "accepted" && (
+          {outcome?.kind !== "accepted" && outcome?.kind !== "redone" && (
             <div className="flex shrink-0 gap-2">
+              {review.kind === "proposal" && !review.replacedBy && outcome?.kind === "error" && outcome.conflict && (
+                <button
+                  onClick={redo}
+                  disabled={busy}
+                  title="Run the instruction again as a new proposal against your current notes"
+                  className="rounded-lg border border-amber-700 px-3 py-1.5 text-sm text-amber-200 hover:bg-amber-950/60 disabled:opacity-50"
+                >
+                  Redo on current notes
+                </button>
+              )}
               <button
                 onClick={reject}
                 disabled={busy}
@@ -173,13 +465,15 @@ function ReviewCard({
               >
                 Reject
               </button>
-              <button
-                onClick={accept}
-                disabled={busy}
-                className="rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
-              >
-                {busy ? "Working…" : "Accept"}
-              </button>
+              {!review.replacedBy && (
+                <button
+                  onClick={accept}
+                  disabled={busy}
+                  className="rounded-lg bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
+                >
+                  {busy ? "Working…" : "Accept"}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -215,6 +509,48 @@ function ReviewCard({
               Done
             </button>
           </div>
+        )}
+        {outcome?.kind === "redone" && (
+          <div className="mt-3 rounded-lg border border-amber-800 bg-amber-950/40 p-3 text-sm text-amber-200">
+            {outcome.landed ? (
+              <>
+                Its redo (<span className="font-mono">{outcome.id}</span>) was already accepted; nothing more to do here.
+              </>
+            ) : (
+              <>
+                Redone: a new proposal (<span className="font-mono">{outcome.id}</span>) waits for you to accept it. This one is
+                archived at <span className="font-mono">refs/thelibrary/replaced/{review.id}</span>.
+              </>
+            )}
+          </div>
+        )}
+        {review.replacedBy && (
+          <p className="mt-2 text-xs text-amber-300/80">
+            {review.replacedMerged ? (
+              <>
+                A redo of this (commit <span className="font-mono">{review.replacedBy}</span>) was already accepted: Reject this.
+              </>
+            ) : (
+              <>
+                Replaced by <span className="font-mono">{review.replacedBy}</span>: check it, then Reject this.
+              </>
+            )}
+          </p>
+        )}
+        {review.redoOf && (
+          <p className="mt-2 text-xs text-zinc-500">
+            Redo of <span className="font-mono">{review.redoOf}</span>
+            {review.redoOfPending === true ? (
+              <>; the original is still pending (this redo was cut short before archiving it): check this one, then reject the original.</>
+            ) : review.redoOfPending === false ? (
+              <>
+                ; the original is no longer pending (archived at <span className="font-mono">refs/thelibrary/replaced/{review.redoOf}</span> unless
+                it was accepted or rejected).
+              </>
+            ) : (
+              "."
+            )}
+          </p>
         )}
         {outcome?.kind === "error" && (
           <div className="mt-3 rounded-lg border border-red-900 bg-red-950/40 p-3 text-sm text-red-200">

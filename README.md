@@ -229,7 +229,7 @@ AUTH_TOKEN_APPROVE=$(openssl rand -hex 24)    # the only token that can accept, 
 |---|---|---|---|
 | Read tools over `/mcp`, `/api` GET | yes | yes | yes |
 | Write tools, web chat, file API | yes | **403** | **403** |
-| Accept or reject a review (dream or agent proposal) | **403** | **403** | yes |
+| Accept or reject a review (dream or agent proposal), Merge all, Redo a proposal | **403** | **403** | yes |
 | Undo a dream commit | **403** | **403** | yes |
 
 With it unset, `AUTH_TOKEN` approves as before. The web UI asks for the approval token the first time you accept, reject or undo, and keeps it for that browser tab only. It needs `AUTH_TOKEN` as well and must differ from the other two tokens. Not available in profile mode.
@@ -544,9 +544,24 @@ curl localhost:3800/api/dream/reviews                       # pending reviews: s
 curl localhost:3800/api/dream/reviews/<id>/diff             # the changes, as a plain-text diff
 curl -X POST localhost:3800/api/dream/reviews/<id>/accept   # merge into the live memory
 curl -X POST localhost:3800/api/dream/reviews/<id>/reject   # discard
+curl -X POST -H 'Content-Type: application/json' -d '{"ids":["<id>","<id>"]}' \
+  localhost:3800/api/dream/reviews/accept-all                # Merge all: accept these, oldest first
+curl localhost:3800/api/dream/replaced                       # originals a redo archived (read-only)
+curl -X POST localhost:3800/api/dream/reviews/<id>/redo     # redo a proposal on current notes (a new review)
 ```
 
 (Add `-H "Authorization: Bearer $AUTH_TOKEN"` when auth is on.)
+
+Each listed review has a `sha` (its tip commit). Accept, reject and redo take
+an optional body `{"sha": "<sha>"}`, and Merge all an optional
+`"shas": {"<id>": "<sha>"}`: then they act only if the review is still at that
+commit, and answer `409` `changed` otherwise (Merge all lists it as
+`skipped`). An id can name a new review once the old one is gone (ids are
+per second), so the web UI always sends the `sha` it showed; a malformed
+`sha` is `400`. A review that was already merged (a crash after the merge
+commit, before its branch was deleted) is not listed; accept or redo of it
+removes the leftover branch and answers `409` `already_merged`, and nothing
+is merged or run again.
 
 - One review at a time: while one is pending, the next dream is skipped, so
   unreviewed changes never stack. Agents' proposals ([Propose token](#propose-token))
@@ -558,6 +573,98 @@ curl -X POST localhost:3800/api/dream/reviews/<id>/reject   # discard
   **same concept**, accept is refused with `409` and the conflicting paths;
   nothing is merged and the review stays, so reject it or resolve it by hand.
 - Accept returns a `revertCommand` (`git revert -m 1 ...`) that undoes it.
+- **Merge all** (button in the Reviews header, or `accept-all` with
+  `{"ids": [...]}`) accepts the reviews named, oldest first, each exactly as
+  Accept would. The web UI sends the ids it is showing, so a review that
+  arrives meanwhile is never merged unseen; a missing or empty `ids` is `400`.
+  One that clashes with your notes is left untouched and listed; the rest still
+  merge. Each id comes back as `accepted`, `conflict`, `forgotten`, `skipped`
+  (no longer pending, being redone, replaced by another proposal of its
+  family, `changed` since you saw it (stale `sha`), or `already_merged`) or
+  `error`.
+  A later review can clash with an earlier one merged in the same batch.
+- **Redo on current notes** (on a conflicting proposal, and **Redo all
+  conflicting** after Merge all, or `redo`) runs the proposal's stored
+  instruction again through the propose path, against the memory as it is now.
+  The result is a new proposal (its summary starts `Redo of proposal <id>`,
+  and it lists `redoOf`) for you to accept. One instruction never has two
+  pending reviews: once the new proposal exists, the original is archived:
+  its branch moves to `refs/thelibrary/replaced/<id>`, so it is no longer
+  listed or acceptable, but nothing is lost. `GET /api/dream/replaced` lists
+  the archived originals (read-only; any token that can read).
+  One instruction lands at most once, by **family**: a proposal's family is
+  the first original of its redo chain (each redo's commit records
+  `Redo-Of: <id>`, the proposal it redid, and `Redo-Root: <id>`, the first
+  original; a redo of a redo keeps the same root; both are checked against
+  the stored instruction), or its own id when it is not a redo. Once any
+  proposal of a family was accepted (its commit or its accept merge is in the
+  live history), every other proposal of that family is refused: Accept
+  answers `409` `replaced`, Merge all skips it, Redo refuses, and the UI says
+  "A redo of this (commit …) was already accepted: Reject this". While
+  several proposals of one family are pending (a restore, or a crash
+  mid-redo), only the newest may be accepted or redone (newest by its commit's
+  author time, then by id); each older one is marked `replacedBy` the newest
+  and refused the same way, and the UI shows "Replaced by …: check it, then
+  Reject this" with no Accept or Redo. This holds for chains of any length.
+  So restoring an archived original with
+  `git -C <bundle> branch dream/<id> refs/thelibrary/replaced/<id> && git -C <bundle> update-ref -d refs/thelibrary/replaced/<id>`
+  brings it back as an acceptable review only when no proposal of its family
+  was accepted and none newer is pending (every later redo was **rejected**).
+  A redo of a redo is also refused (`409`, `original_pending`) while its own
+  original is still pending (a crash before archiving): reject the original
+  first (or accept this one), so a crash's leftover is settled before the
+  chain grows. If the
+  archive step fails (for example the ref already exists), the new proposal is
+  discarded and the original kept.
+  If the original is accepted or rejected while the redo runs, the new
+  proposal is discarded (`409`, `obsolete`), unless the new proposal itself
+  was already accepted by then: redo then answers `ok` with `landed: true`. A proposal cannot be accepted
+  while its redo is running (`busy`; Merge all skips it). A failed re-run, or
+  one that changes nothing, leaves the original pending. Redo answers `409` for a dream (reject it; the next dream
+  runs against your current notes), for one whose instruction mentions a
+  forgotten source (`forgotten`, as memory_add refuses it), for a proposal with no stored instruction,
+  and for one whose stored instruction may be cut: proposals made before this
+  feature kept only the first 2000 characters, and git's whitespace cleanup
+  can make a cut one read back much shorter, so any of those at 1500
+  characters or more is refused (re-send it by hand). New proposals store the
+  exact instruction (base64, up to 20000 characters, a cut is marked) besides
+  the readable copy. The review commit always uses git's `whitespace`
+  cleanup, whatever `commit.cleanup` says (trailing spaces trimmed, runs of
+  blank lines collapsed; no comment lines removed), and the tail is checked
+  with whitespace squashed. Redo refuses (`409`, `truncated`) any body that
+  ends in a tail-shaped block (`Instruction-Base64:` and `Instruction-End:`
+  lines, optionally after `Redo-Of:`/`Redo-Root:`) whose decoded instruction
+  does not match the readable copy before it; such a body is never read as
+  old-format text. Its `Redo-Of`/`Redo-Root` lines still count for the family
+  rule (a false link can only block, never let an instruction land twice). Redo never writes a note itself.
+- Known limits: a redo request waits for the whole agent run (one model run
+  per proposal; closing the browser does not stop it), and review summaries
+  now carry the readable instruction copy, up to 20000 characters, in
+  `/api/dream/status` and on every card.
+  A redo that archives its original while a forget is running can leave that
+  original's archive ref behind; it cannot be accepted if it cites or mentions
+  the forgotten source, and you can delete it by hand with
+  `git -C <bundle> update-ref -d refs/thelibrary/replaced/<id>`.
+  If the new proposal is rejected before the redo finishes, the original is
+  kept as it was (`409`, `obsolete`); rejected after, the original stays
+  archived: restore it with the `git branch` recipe above.
+  A redo is pending from the moment it is made, before its original is
+  archived; if it is accepted in that moment and archiving then fails, redo
+  answers `error` saying the redo was already accepted (never "discarded"),
+  and the original stays pending but blocked: reject it.
+  A legacy proposal (made before redo) ends in its instruction text, so an
+  instruction that itself ended in a complete, self-consistent tail reads as
+  a new-format one (a redo link, or a shorter instruction for Redo). New
+  proposals always end in their own tail, so this cannot happen to them.
+  For a legacy proposal Redo reads the instruction after the first
+  `Instruction:` heading, so a summary that itself contains such a heading
+  can make Redo run the wrong text (check the new proposal before accepting).
+  Only merges made by Accept (or a redo's own commit) mark a family as
+  accepted; an original merged by hand with plain `git merge` does not.
+  Undoing an accepted proposal (dream undo) does not unblock its family: the
+  merged commit stays in history, so it still reads as "already accepted".
+  Re-send the instruction by hand if you want it again.
+- Merge all and Redo are approval routes, like Accept.
 - The dream's trace is kept in the live `.traces/` either way.
 - Pending reviews also show under `reviews` in `/api/dream/status`, and the
   dream log line says `dream ready for review: dream/<id>`.
@@ -695,7 +802,7 @@ The trail is tool-managed and append-only (a model can't overwrite or null it), 
 - Concepts with mixed provenance, or that link to a deleted concept, are rewritten by an internal agent (transactional; if it fails nothing changes). Known excerpts are checked afterwards and flagged if still present.
 - `sources` and `history` entries for the forgotten material are stripped, `log.md` bullets linking to deleted concepts are removed, and run traces that cited or touched affected concepts are deleted (they store instruction and answer text). Caches are cleared.
 - The source is **tombstoned** in `.forgotten.json` (hashes only), so writes citing it are refused afterwards, including from dream passes. `memory_add` / `memory_update` also refuse input that merely *mentions* a forgotten URL or bundle path, so re-adding the fact uncited doesn't slip through. To allow a source again, delete its hash entry from `.forgotten.json`.
-- **Pending dream reviews** (`DREAM_MODE=review` branches) hold a full copy of the bundle from before the forget, so accepting one later could merge derived material back in. `memory_forget` lists and rejects the pending reviews that change an affected concept or cite a forgotten source, and accepting any dream refuses (`forgotten`) if a changed concept cites or mentions a forgotten source. Dreams re-run, so a rejected review costs one pass.
+- **Pending dream reviews** (`DREAM_MODE=review` branches) hold a full copy of the bundle from before the forget, so accepting one later could merge derived material back in. `memory_forget` lists and rejects the pending reviews that change an affected concept or cite a forgotten source, and accepting any dream refuses (`forgotten`) if a changed concept cites or mentions a forgotten source. Dreams re-run, so a rejected review costs one pass. Proposals a redo archived (`refs/thelibrary/replaced/<id>`) get the same test, and the matching refs are deleted on apply (listed under `replacedProposals` in the plan), so a restore cannot bring the material back either.
 - **Not erased:** git history still contains earlier versions. If that matters, rewrite history separately (e.g. `git filter-repo`) after forgetting.
 
 This design mirrors the pattern in Karpathy's [LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) (index.md + log.md, create-vs-enrich, lint for orphans). Deferred from that pattern until scale warrants: an explicit page-type schema, and hybrid FTS5+embedding search (the naive scan in `search.ts` is fine into the low thousands of concepts).

@@ -32,6 +32,11 @@ export interface ForgetPlan {
    * change an affected concept or one citing a forgotten ref. Rejected on apply.
    */
   dreamReviews: string[];
+  /**
+   * Proposals a redo archived (refs/thelibrary/replaced/<id>) that would bring this back if restored
+   * and accepted, by the same test. Their refs are deleted on apply.
+   */
+  replacedProposals: string[];
   /** Run traces that cite or touched affected concepts; deleted because they store instruction/answer text. */
   traces: string[];
 }
@@ -136,8 +141,10 @@ export async function planForget(kb: KnowledgeBase, target: ForgetTarget): Promi
   // Review-mode dreams wait on a git branch holding a full copy from before this
   // forget. Accepting one later would merge derived material back in.
   let dreamReviews: string[] = [];
+  let replacedProposals: string[] = [];
   try {
     dreamReviews = await new DreamReviews(kb).touching(touched, refs);
+    replacedProposals = await new DreamReviews(kb).touchingReplaced(touched, refs);
   } catch {
     // Not a git repo (autocommit off): there are no review branches.
   }
@@ -145,6 +152,7 @@ export async function planForget(kb: KnowledgeBase, target: ForgetTarget): Promi
   return {
     refs: [...refs].sort(),
     dreamReviews: dreamReviews.sort(),
+    replacedProposals: replacedProposals.sort(),
     delete: [...deleted].sort(),
     redact: [...redact].sort(),
     scrubHistory: scrubHistory.filter((p) => !redact.has(p)).sort(),
@@ -255,7 +263,29 @@ export async function runForget(
   // A pending dream that predates this forget would undo it when accepted.
   if (plan.dreamReviews.length > 0) {
     const reviews = new DreamReviews(kb);
-    for (const id of plan.dreamReviews) await reviews.reject(id).catch(() => false);
+    for (const id of plan.dreamReviews) {
+      try {
+        await reviews.reject(id);
+      } catch (err) {
+        warnings.push(
+          `Could not reject review dream/${id} (${(err as Error).message}); it predates this forget, so reject it by hand.`
+        );
+      }
+    }
+  }
+  // An archived original (from a redo) restored later would undo it too.
+  if (plan.replacedProposals.length > 0) {
+    const reviews = new DreamReviews(kb);
+    for (const id of plan.replacedProposals) {
+      try {
+        await reviews.dropReplaced(id);
+      } catch (err) {
+        warnings.push(
+          `Could not delete the archived proposal refs/thelibrary/replaced/${id} (${(err as Error).message}); ` +
+            `delete it by hand: git -C <bundle> update-ref -d refs/thelibrary/replaced/${id}`
+        );
+      }
+    }
   }
   await kb.scrubLog(plan.delete);
   await traceStore.remove(plan.traces);
@@ -284,6 +314,9 @@ export function formatForget(r: ForgetResult): string {
     `Rewrite (mixed provenance or links to deleted concepts):\n${list(p.redact)}`,
     `Scrub history trail only:\n${list(p.scrubHistory)}`,
     `Pending dream reviews ${r.status === "forgotten" ? "rejected" : "to reject"} (accepting them would undo this):\n${list(p.dreamReviews)}`,
+    ...(p.replacedProposals.length
+      ? [`Archived proposals (replaced by a redo) ${r.status === "forgotten" ? "deleted" : "to delete"}:\n${list(p.replacedProposals)}`]
+      : []),
     `Run traces ${r.status === "forgotten" ? "deleted" : "to delete"}: ${p.traces.length}`,
     ...(r.warnings.length ? [`Warnings:\n${list(r.warnings)}`] : []),
     r.status === "forgotten"

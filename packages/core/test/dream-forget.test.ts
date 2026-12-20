@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -88,5 +89,43 @@ describe("accepting a dream that predates a forget", () => {
     await addTombstones(root, [URL]);
     await kb.commitPending("tombstone");
     expect(await new DreamReviews(kb).accept(id)).toMatchObject({ ok: false, reason: "forgotten" });
+  }, 90_000);
+
+  it("deletes archived originals (replaced by a redo) that derived from forgotten material, and only those", async () => {
+    const git = (...a: string[]) => execFileSync("git", ["-C", root, ...a], { encoding: "utf8" }).trim();
+    /** Archive a review's branch the way redo does. */
+    const archive = (id: string) => {
+      git("update-ref", `refs/thelibrary/replaced/${id}`, git("rev-parse", `dream/${id}`));
+      git("branch", "-D", `dream/${id}`);
+    };
+    const hit = await dreamAdding("/insights/health.md", [{ ref: "/people/dana.md" }], "Allergy noted for Dana.\n");
+    archive(hit);
+    const miss = await dreamAdding("/insights/unrelated.md", ["https://example.com/other"], "Nothing to do with Dana.\n");
+    archive(miss);
+
+    const plan = await planForget(kb, { source: URL });
+    expect(plan.replacedProposals).toEqual([hit]);
+    expect(formatForget({ status: "dry_run", plan, warnings: [] })).toContain(hit);
+
+    expect((await runForget(kb, { source: URL }, { dryRun: false })).status).toBe("forgotten");
+    expect((await new DreamReviews(kb).replaced()).map((r) => r.id)).toEqual([miss]);
+  }, 90_000);
+
+  it("reports a review or archived original it could not remove, instead of hiding it", async () => {
+    const git = (...a: string[]) => execFileSync("git", ["-C", root, ...a], { encoding: "utf8" }).trim();
+    const review = await dreamAdding("/insights/health.md", [{ ref: "/people/dana.md" }], "Allergy noted for Dana.\n");
+    const archived = await dreamAdding("/insights/health-2.md", [{ ref: "/people/dana.md" }], "Allergy noted again.\n");
+    git("update-ref", `refs/thelibrary/replaced/${archived}`, git("rev-parse", `dream/${archived}`));
+    git("branch", "-D", `dream/${archived}`);
+    // A stale lock makes git refuse to change either ref.
+    const gitDir = path.join(root, ".git");
+    await fs.writeFile(path.join(gitDir, "refs", "heads", "dream", `${review}.lock`), "");
+    await fs.writeFile(path.join(gitDir, "refs", "thelibrary", "replaced", `${archived}.lock`), "");
+
+    const result = await runForget(kb, { source: URL }, { dryRun: false });
+
+    expect(result.status).toBe("forgotten");
+    expect(result.warnings.some((w) => w.includes(`dream/${review}`))).toBe(true);
+    expect(result.warnings.some((w) => w.includes(`refs/thelibrary/replaced/${archived}`))).toBe(true);
   }, 90_000);
 });

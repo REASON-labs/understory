@@ -99,6 +99,18 @@ export interface DreamReview {
   filesChanged: string[];
   base: string;
   liveCommitsSince: number;
+  /** A proposal made by Redo: the id of the original, archived at refs/thelibrary/replaced/<id>. */
+  redoOf?: string;
+  /** With redoOf: the first original of the redo chain. */
+  redoRoot?: string;
+  /** With redoOf: the original is still pending (the redo was cut short), not archived. */
+  redoOfPending?: boolean;
+  /** The review's tip commit; sent back with accept/reject/redo/Merge all so only the review shown is acted on. */
+  sha?: string;
+  /** A pending proposal that redoes this one: check it, then reject this (it cannot be accepted meanwhile). */
+  replacedBy?: string;
+  /** replacedBy is the commit of a redo already accepted: reject this. */
+  replacedMerged?: boolean;
 }
 
 /** The parts of /api/dream/status the UI uses. */
@@ -142,7 +154,33 @@ export type AcceptResult =
   | { ok: false; reason: "not_found" }
   | { ok: false; reason: "conflict"; conflicts: string[] }
   | { ok: false; reason: "forgotten"; files: string[]; message: string }
+  /** A redo of this proposal is running. */
+  | { ok: false; reason: "busy"; message: string }
+  /** A pending review redoes this one. */
+  | { ok: false; reason: "replaced"; by: string; message: string }
+  /** Not the review that was shown (the id now names another one). */
+  | { ok: false; reason: "changed"; message: string }
+  /** Already merged earlier; its leftover branch was removed. */
+  | { ok: false; reason: "already_merged"; message: string }
   | { ok: false; reason: "error"; message: string };
+
+/** One review's outcome in Merge all. */
+export type AcceptAllItem = { id: string; kind?: "dream" | "proposal"; title?: string } & (
+  | { status: "accepted"; commit: string; filesChanged: string[] }
+  | { status: "skipped"; message: string }
+  | { status: "conflict"; conflicts: string[] }
+  | { status: "forgotten"; files: string[]; message: string }
+  | { status: "error"; message: string }
+);
+
+export type AcceptAllResult =
+  | { ok: true; results: AcceptAllItem[]; accepted: number; conflicts: number; forgotten: number; skipped: number; errors: number }
+  | { ok?: false; reason?: string; message?: string; error?: string };
+
+export type RedoResult =
+  | { ok: true; id: string; branch: string; redoOf: string; archived?: string; landed?: true }
+  | { ok: false; reason: "not_found" }
+  | { ok: false; reason: string; message: string };
 
 const TOKEN_KEY = "thelibrary-token";
 /** Where the token was saved before the rename to theLibrary; moved once on first read. */
@@ -225,15 +263,17 @@ function approvalToken(): string {
 }
 
 /**
- * POST to an approval route (accept, reject, undo). Uses the approval token when one
+ * POST to an approval route (accept, reject, merge all, redo, undo). Uses the approval token when one
  * is held for this tab. If the server answers that approving needs the
  * approval token, ask for it once and retry.
  */
-async function approvalPost<T>(url: string): Promise<T> {
+async function approvalPost<T>(url: string, body?: unknown): Promise<T> {
+  const json: Record<string, string> = body === undefined ? {} : { "Content-Type": "application/json" };
   const send = (token: string) =>
     fetch(apiUrl(url), {
       method: "POST",
-      headers: token ? { Authorization: `Bearer ${token}` } : authHeaders(),
+      headers: { ...json, ...(token ? { Authorization: `Bearer ${token}` } : authHeaders()) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   let res = await send(approvalToken());
   if (res.status === 401 && approvalToken()) {
@@ -283,9 +323,19 @@ export const api = {
   profile: () => get<ProfileInfo>("/api/profile"),
   dreamStatus: () => get<DreamStatus>("/api/dream/status"),
   reviewDiff: (id: string) => getText(`/api/dream/reviews/${encodeURIComponent(id)}/diff`),
-  acceptReview: (id: string) => approvalPost<AcceptResult>(`/api/dream/reviews/${encodeURIComponent(id)}/accept`),
-  rejectReview: (id: string) =>
-    approvalPost<{ ok: true; rejected: string } | { error: string }>(`/api/dream/reviews/${encodeURIComponent(id)}/reject`),
+  // Each review action sends the tip commit that was shown, when the server gave one.
+  acceptReview: (id: string, sha?: string) =>
+    approvalPost<AcceptResult>(`/api/dream/reviews/${encodeURIComponent(id)}/accept`, sha ? { sha } : undefined),
+  rejectReview: (id: string, sha?: string) =>
+    approvalPost<{ ok: true; rejected: string } | { error: string; reason?: string }>(
+      `/api/dream/reviews/${encodeURIComponent(id)}/reject`,
+      sha ? { sha } : undefined
+    ),
+  /** Merge all: only the reviews the user was shown (ids, and each one's tip commit). */
+  acceptAllReviews: (ids: string[], shas: Record<string, string> = {}) =>
+    approvalPost<AcceptAllResult>("/api/dream/reviews/accept-all", { ids, shas }),
+  redoReview: (id: string, sha?: string) =>
+    approvalPost<RedoResult>(`/api/dream/reviews/${encodeURIComponent(id)}/redo`, sha ? { sha } : undefined),
   undoDream: (commit: string) => approvalPost<UndoResult>(`/api/dream/undo/${encodeURIComponent(commit)}`),
   dreamNow: () => post<{ started: true } | { error: string }>("/api/dream/run"),
 };
