@@ -1,0 +1,22 @@
+name: CI
+
+# The Forgejo copy of .github/workflows/ci.yml's test job, for ci-runner-01 (label docker = node:24-bookworm).
+# Forgejo reads .forgejo/workflows instead of .github/workflows when this folder exists; GitHub keeps using
+# .github. The image job is left out: jobs there have no Docker socket.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: docker
+    timeout-minutes: 15
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v4
+      - name: pnpm
+        run: corepack enable && pnpm --version
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r build
+      - run: pnpm test
+      - run: for f in scripts/*.mjs; do node --check "$f"; done
