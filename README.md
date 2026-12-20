@@ -579,7 +579,9 @@ is merged or run again.
   arrives meanwhile is never merged unseen; a missing or empty `ids` is `400`.
   One that clashes with your notes is left untouched and listed; the rest still
   merge. Each id comes back as `accepted`, `conflict`, `forgotten`, `skipped`
-  (no longer pending, or being redone) or `error`.
+  (no longer pending, being redone, replaced by another proposal of its
+  family, `changed` since you saw it (stale `sha`), or `already_merged`) or
+  `error`.
   A later review can clash with an earlier one merged in the same batch.
 - **Redo on current notes** (on a conflicting proposal, and **Redo all
   conflicting** after Merge all, or `redo`) runs the proposal's stored
@@ -619,13 +621,16 @@ is merged or run again.
   was already accepted by then: redo then answers `ok` with `landed: true`. A proposal cannot be accepted
   while its redo is running (`busy`; Merge all skips it). A failed re-run, or
   one that changes nothing, leaves the original pending. Redo answers `409` for a dream (reject it; the next dream
-  runs against your current notes), for a proposal with no stored instruction,
+  runs against your current notes), for one whose instruction mentions a
+  forgotten source (`forgotten`, as memory_add refuses it), for a proposal with no stored instruction,
   and for one whose stored instruction may be cut: proposals made before this
   feature kept only the first 2000 characters, and git's whitespace cleanup
   can make a cut one read back much shorter, so any of those at 1500
   characters or more is refused (re-send it by hand). New proposals store the
   exact instruction (base64, up to 20000 characters, a cut is marked) besides
-  the readable copy. Redo never writes a note itself.
+  the readable copy; the review commit is written verbatim (whatever
+  `commit.cleanup` says), and a tail that does not match its readable copy is
+  refused as possibly cut, never read as old-format text. Redo never writes a note itself.
 - Known limits: a redo request waits for the whole agent run (one model run
   per proposal; closing the browser does not stop it), and review summaries
   now carry the readable instruction copy, up to 20000 characters, in

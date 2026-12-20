@@ -189,6 +189,19 @@ function proposalTail(
 }
 
 /**
+ * Whether `body` ends in a tail proposalBody wrote whose readable copy then
+ * lost its "#" lines (commit.cleanup=strip before the cleanup was fixed).
+ * A legacy instruction that merely contains tail-like lines does not match.
+ */
+function strippedTail(body: string): boolean {
+  const m = TAIL.exec(body);
+  if (!m) return false;
+  const instruction = Buffer.from(m[3], "base64").toString("utf-8");
+  const stripped = instruction.split("\n").filter((l) => !l.startsWith("#")).join("\n");
+  return stripped !== instruction && squash(body.slice(0, m.index)).endsWith(squash(`Instruction:\n${stripped}`));
+}
+
+/**
  * A proposal's family: the first original of its redo chain (Redo-Root), or
  * its own id when it is not a redo. Every proposal of one family runs the
  * same instruction, so at most one of them may ever land.
@@ -257,6 +270,9 @@ export function storedInstruction(body: string): StoredInstruction {
     if (!tail.complete) return { ok: false, reason: "truncated" };
     return tail.instruction ? { ok: true, instruction: tail.instruction } : { ok: false, reason: "missing" };
   }
+  // A tail of ours that git's "strip" cleanup altered (it drops "#" lines
+  // from the readable copy): refuse, never read it as legacy text.
+  if (strippedTail(body)) return { ok: false, reason: "truncated" };
   const head = /(^|\n\n)Instruction:\n/.exec(body);
   if (!head) return { ok: false, reason: "missing" };
   const instruction = body.slice(head.index + head[0].length).trim();
@@ -305,7 +321,8 @@ export type RedoResult =
         | "already_redone"
         | "original_pending"
         | "changed"
-        | "already_merged";
+        | "already_merged"
+        | "forgotten";
       message: string;
     }
   /**
@@ -1018,6 +1035,15 @@ export class DreamReviews {
         }
         const stored = storedInstruction(body);
         if (stored.ok) {
+          // As memory_add: an instruction that mentions a forgotten source is refused.
+          const hits = await forgottenInText(this.kb.bundle.root, stored.instruction);
+          if (hits.length > 0) {
+            return {
+              ok: false,
+              reason: "forgotten",
+              message: `Its instruction mentions source(s) forgotten at the owner's request (${hits.join(", ")}), so it is not run again. Reject this proposal.`,
+            };
+          }
           const sha = (await this.git.raw(["rev-parse", "--verify", `refs/heads/${review.branch}`])).trim();
           // The new redo stands in for this proposal and for the first original of its chain.
           const root = own?.redoOf ? own.redoRoot ?? own.redoOf : id;
@@ -1056,7 +1082,10 @@ export class DreamReviews {
         // Still the same original? (A branch of that name could be a newer review.)
         const now = (await this.git.raw(["rev-parse", "--verify", "--quiet", `refs/heads/${DREAM_BRANCH_PREFIX}${id}`]).catch(() => "")).trim();
         const freshTip = await this.tip(fresh.id);
-        const freshMerged = !freshTip && (await this.mergedReview(fresh.id));
+        // Landed: merged by accept (branch gone), or merged with its branch left behind (a crash, or a delete that failed).
+        const freshMerged = freshTip
+          ? (await this.git.raw(["merge-base", "HEAD", freshTip]).catch(() => "")).trim() === freshTip
+          : await this.mergedReview(fresh.id);
         if (now !== checked.sha || fresh.id === id) {
           // The redo itself may already have landed (accepted, and the original rejected).
           if (freshMerged) {
@@ -1350,7 +1379,10 @@ export async function runInDreamWorktree(
     const outcome = await work(new KnowledgeBase(wt, { gitAutocommit: true }));
     if (outcome.keep) {
       const wgit = simpleGit(wt);
-      await wgit.raw(["commit", "--allow-empty", "-m", outcome.title, "-m", outcome.body]);
+      // Cleanup fixed at "whitespace" (what -m always did), whatever
+      // commit.cleanup says: "strip" would drop "#" lines from the readable
+      // copy and break the tail check. On stdin: a long body overflows argv.
+      await gitStdin(wt, ["commit", "--allow-empty", "--cleanup=whitespace", "-F", "-"], `${outcome.title}\n\n${outcome.body}\n`);
       const head = (await wgit.revparse(["HEAD"])).trim();
       branch = await createFreeBranch(git, head);
     }

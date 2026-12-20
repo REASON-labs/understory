@@ -9,7 +9,7 @@ import path from "node:path";
  * waits as a review (kind "proposal") instead of changing the live memory.
  * Real git; the agent run is a stub that writes through the KB it is handed.
  */
-const { KnowledgeBase } = await import("../src/okf/index.js");
+const { KnowledgeBase, addTombstones } = await import("../src/okf/index.js");
 const { runDream } = await import("../src/agent/dream.js");
 const { DreamReviews, PROPOSAL_TITLE_PREFIX, runInDreamWorktree, storedInstruction, proposalBody, splitProposalTail, INSTRUCTION_CAP, LEGACY_MAY_BE_CUT } =
   await import("../src/agent/dream-review.js");
@@ -555,6 +555,73 @@ describe("redo a proposal on current notes", () => {
 
     expect(await reviews.reject(a)).toBe("already_merged");
     expect(branches()).toEqual([]);
+  });
+
+  const md = "# Billing\nadd billing on the 1st";
+
+  it("commit.cleanup=strip from the start: redo still runs the exact instruction", async () => {
+    execFileSync("git", ["-C", root, "config", "commit.cleanup", "strip"]);
+    const a = (await proposeMutation(kb, md, {}, writes("/billing.md"))).review!.id;
+    const p = proposer(writes("/billing-2.md"));
+    expect((await new DreamReviews(kb).redo(a, p.fn)).ok).toBe(true);
+    expect(p.asked).toEqual([md]);
+  });
+
+  it("commit.cleanup=strip set after the original: the redo keeps its family, a restored original cannot land too", async () => {
+    const a = (await proposeMutation(kb, md, {}, writes("/billing.md"))).review!.id;
+    execFileSync("git", ["-C", root, "config", "commit.cleanup", "strip"]);
+    const reviews = new DreamReviews(kb);
+    const b = await reviews.redo(a, proposer(writes("/billing-2.md")).fn);
+    if (!b.ok) throw new Error(JSON.stringify(b));
+    expect((await reviews.list()).find((r) => r.id === b.id)).toMatchObject({ redoOf: a });
+    expect((await reviews.accept(b.id)).ok).toBe(true);
+    restore(a);
+    expect(await reviews.accept(a)).toMatchObject({ ok: false, reason: "replaced" });
+    expect(await exists("billing.md")).toBe(false);
+  });
+
+  it("refuses a tail that does not match its readable copy instead of reading it as old-format text", () => {
+    const body = proposalBody("Did it.", md).replace("# Billing\n", ""); // what a stripping cleanup does
+    expect(storedInstruction(body)).toEqual({ ok: false, reason: "truncated" });
+  });
+
+  it("stores and reruns a 20000-character CJK instruction (no argv limit)", async () => {
+    const big = "請".repeat(INSTRUCTION_CAP);
+    const made = await proposeMutation(kb, big, {}, writes("/billing.md"));
+    expect(made.review).not.toBeNull();
+    const body = execFileSync("git", ["-C", root, "log", "-1", "--format=%b", `refs/heads/${made.review!.branch}`], {
+      encoding: "utf8",
+      maxBuffer: 1 << 24,
+    });
+    expect(storedInstruction(body.trim())).toEqual({ ok: true, instruction: big });
+  });
+
+  it("refuses to redo an instruction that mentions a forgotten source, without running it", async () => {
+    const url = "https://example.com/secret-memo";
+    const a = (await proposeMutation(kb, `add notes from ${url}`, {}, writes("/billing.md"))).review!.id;
+    await addTombstones(root, [url]);
+    const p = proposer(writes("/billing-2.md"));
+
+    expect(await new DreamReviews(kb).redo(a, p.fn)).toMatchObject({ ok: false, reason: "forgotten" });
+    expect(p.asked).toEqual([]);
+    expect(branches()).toEqual([`dream/${a}`]);
+  });
+
+  it("reports a redo that landed with its branch left behind as landed, not discarded", async () => {
+    const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    const reviews = new DreamReviews(kb);
+    const landing = async (instruction: string, redoOf: string, redoRoot?: string) => {
+      const made = await proposeMutation(kb, instruction, { redoOf, redoRoot }, writes("/billing-2.md"));
+      const lock = path.join(root, ".git", "refs", "heads", "dream", `${made.review!.id}.lock`);
+      await fs.writeFile(lock, ""); // the branch survives the accept
+      expect((await reviews.accept(made.review!.id)).ok).toBe(true);
+      await fs.rm(lock);
+      expect(await reviews.reject(a)).toBe(true);
+      return made;
+    };
+
+    expect(await reviews.redo(a, landing)).toMatchObject({ ok: true, redoOf: a, landed: true });
+    expect(await exists("billing-2.md")).toBe(true);
   });
 
   it("S3: the first original of a chain, restored after the last redo was accepted, cannot be accepted", async () => {

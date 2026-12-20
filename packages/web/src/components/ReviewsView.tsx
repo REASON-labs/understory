@@ -29,6 +29,8 @@ export function ReviewsView({
   const [redoAll, setRedoAll] = useState<RedoAllState | null>(null);
   /** Bumped by Dismiss: a running "Redo all conflicting" stops before its next proposal and stops reporting. */
   const redoRun = useRef(0);
+  // Leaving the view stops a running "Redo all conflicting" before its next proposal.
+  useEffect(() => () => void redoRun.current++, []);
 
   if (!status) return <p className="p-6 text-sm text-zinc-500">Loading…</p>;
 
@@ -289,6 +291,19 @@ function ModeLine({ status }: { status: DreamStatus }) {
 /** Progress of "Redo all conflicting": which redos archived their original, which had already landed, which failed. */
 type RedoAllState = { done: number; total: number; failed: string[]; archived: string[]; landed: string[]; running: boolean };
 
+/** Redo refusals that another try cannot change: the Redo button is not offered again. */
+const FINAL_REDO_REFUSALS = new Set([
+  "not_found",
+  "not_a_proposal",
+  "no_instruction",
+  "truncated",
+  "already_redone",
+  "original_pending",
+  "changed",
+  "already_merged",
+  "forgotten",
+]);
+
 type Outcome =
   | { kind: "accepted"; result: Extract<AcceptResult, { ok: true }> }
   | { kind: "error"; text: string; conflicts?: string[]; conflict?: boolean }
@@ -336,6 +351,7 @@ function ReviewCard({
         setOutcome({ kind: "error", text: conflictText(review), conflicts: result.conflicts, conflict: true });
       } else if (result.reason === "busy" || result.reason === "replaced") {
         setOutcome({ kind: "error", text: result.message });
+        onChanged(); // the list now shows why (replacedBy, or the redo running)
       } else if (result.reason === "changed" || result.reason === "already_merged") {
         setOutcome({ kind: "error", text: result.message });
         onChanged();
@@ -381,7 +397,8 @@ function ReviewCard({
           kind: "error",
           text: `Not redone: ${"message" in result ? result.message : "this review no longer exists."}`,
           conflicts,
-          conflict: result.reason !== "not_found",
+          // Offer Redo again only when another try could work, not after a final refusal.
+          conflict: !FINAL_REDO_REFUSALS.has(result.reason),
         });
       }
     } catch (e) {
