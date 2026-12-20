@@ -291,6 +291,15 @@ function ModeLine({ status }: { status: DreamStatus }) {
 /** Progress of "Redo all conflicting": which redos archived their original, which had already landed, which failed. */
 type RedoAllState = { done: number; total: number; failed: string[]; archived: string[]; landed: string[]; running: boolean };
 
+/**
+ * Edit and redo: the last text typed per proposal id, for this page session,
+ * so a refused or cancelled edit reopens with it rather than the stored text.
+ */
+const editedText = new Map<string, string>();
+
+/** Redo refusals after which an edit box stays open with its text: a retry, or a fix to the text, can still work. */
+const KEEP_EDIT_OPEN = new Set(["busy", "failed", "error", "nothing_to_change", "too_long", "forgotten", "no_instruction"]);
+
 /** The longest instruction a proposal stores whole (core INSTRUCTION_CAP). */
 const INSTRUCTION_MAX = 20000;
 
@@ -425,6 +434,7 @@ function ReviewCard({
       const result = await api.redoReview(review.id, review.sha, instruction);
       if (result.ok) {
         setEditing(null);
+        editedText.delete(review.id); // redone: this proposal is archived
         setOutcome({ kind: "redone", id: result.id, landed: result.landed === true });
         onChanged();
       } else {
@@ -443,8 +453,8 @@ function ReviewCard({
             result.reason === "no_instruction" ||
             (instruction !== undefined && (result.reason === "too_long" || result.reason === "forgotten")),
         });
-        // Keep the edit box only while the edit itself can be fixed; close it after a final refusal.
-        if (instruction !== undefined && !["too_long", "forgotten", "no_instruction"].includes(result.reason)) setEditing(null);
+        // Keep the edit box (and its text) while another try can work; close it after a final refusal.
+        if (instruction !== undefined && !KEEP_EDIT_OPEN.has(result.reason)) setEditing(null);
         // Not the review shown, or merged already: reload so the card shows what is there now.
         if (result.reason === "changed" || result.reason === "already_merged") onChanged();
       }
@@ -610,7 +620,7 @@ function ReviewCard({
             )}
             {outcome.editable && editing === null && review.kind === "proposal" && (
               <button
-                onClick={() => setEditing(readableInstruction(review.summary))}
+                onClick={() => setEditing(editedText.get(review.id) ?? readableInstruction(review.summary))}
                 disabled={busy}
                 className="mt-2 block rounded-lg border border-amber-700 px-3 py-1.5 text-sm text-amber-200 hover:bg-amber-950/60 disabled:opacity-50"
               >
@@ -628,7 +638,10 @@ function ReviewCard({
             </p>
             <textarea
               value={editing}
-              onChange={(e) => setEditing(e.target.value)}
+              onChange={(e) => {
+                editedText.set(review.id, e.target.value);
+                setEditing(e.target.value);
+              }}
               rows={10}
               className="mt-2 w-full rounded-lg border border-zinc-700 bg-zinc-950 p-2 font-mono text-xs text-zinc-100"
             />
