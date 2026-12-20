@@ -714,6 +714,48 @@ describe("redo a proposal on current notes", () => {
     expect(branches()).toContain(`dream/${cut}`);
   });
 
+  /** A review commit with any body (as an older run, a crash or a stripping cleanup left it). */
+  const handMade = async (file: string, body: string) =>
+    (
+      await runInDreamWorktree(kb, async (w) => {
+        await w.writeConcept(file, fm(path.basename(file, ".md")), `# ${file}\n`, `Wrote ${file}.`);
+        return { keep: true, title: `${PROPOSAL_TITLE_PREFIX} 1 concept(s): ${path.basename(file, ".md")}`, body };
+      })
+    ).branch!.slice("dream/".length);
+
+  it("Edit and redo of a redo whose tail does not verify keeps its family: neither earlier member can land after it", async () => {
+    const a = (await proposeMutation(kb, "; note\nadd billing", {}, writes("/billing.md"))).review!.id;
+    // B redoes A, but its readable copy lost a line (unverified tail); A was archived.
+    const b = await handMade("/billing-2.md", proposalBody("Did it.", "; note\nadd billing", a, a).replace("; note\n", ""));
+    execFileSync("git", ["-C", root, "update-ref", `refs/thelibrary/replaced/${a}`, `refs/heads/dream/${a}`]);
+    execFileSync("git", ["-C", root, "update-ref", "-d", `refs/heads/dream/${a}`]);
+    const reviews = new DreamReviews(kb);
+    expect(await reviews.redo(b, proposer(writes("/x.md")).fn)).toMatchObject({ ok: false, reason: "truncated" });
+
+    const c = await reviews.redo(b, proposer(writes("/billing-3.md")).fn, undefined, "add billing");
+    if (!c.ok) throw new Error(JSON.stringify(c));
+    expect((await reviews.list()).find((r) => r.id === c.id)).toMatchObject({ redoOf: b, redoRoot: a });
+    expect((await reviews.accept(c.id)).ok).toBe(true);
+    restore(b);
+    expect(await reviews.accept(b)).toMatchObject({ ok: false, reason: "replaced" });
+    restore(a);
+    expect(await reviews.accept(a)).toMatchObject({ ok: false, reason: "replaced" });
+    expect(await exists("billing.md")).toBe(false);
+    expect(await exists("billing-2.md")).toBe(false);
+  });
+
+  it("Edit and redo of a legacy body ending in a tail-shaped block that names a pending proposal is refused (original_pending)", async () => {
+    const p = (await proposeMutation(kb, "other thing", {}, writes("/other.md"))).review!.id;
+    const fake = Buffer.from("x").toString("base64");
+    const l = await handMade(
+      "/billing.md",
+      `Did it.\n\nInstruction:\nadd billing\n\nRedo-Of: ${p}\nRedo-Root: ${p}\nInstruction-Base64: ${fake}\nInstruction-End: complete`
+    );
+    const run = proposer(writes("/billing-2.md"));
+    expect(await new DreamReviews(kb).redo(l, run.fn, undefined, "add billing")).toMatchObject({ ok: false, reason: "original_pending" });
+    expect(run.asked).toEqual([]);
+  });
+
   it("a 20000-character instruction is stored whole through propose, redo and redo again", async () => {
     const big = `${"abcdefghij ".repeat(1818)}end`.slice(0, INSTRUCTION_CAP);
     expect(big.length).toBe(INSTRUCTION_CAP);

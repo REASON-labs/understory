@@ -634,7 +634,9 @@ is merged or run again.
   your text is run instead, with everything else as for Redo (family rule,
   `sha` check, forgotten sources, the result waits for Accept), and the new
   proposal stores it whole, so later redos need no edit. Over the API:
-  `{"instruction": "..."}` in the redo body (approval routes only, as Redo).
+  `{"instruction": "..."}` in the redo body: an approval route, as Redo (the
+  approval token only when `AUTH_TOKEN_APPROVE` is set; otherwise the full
+  token; never the propose token).
   It is refused for a proposal whose stored instruction is whole (`409`,
   `not_editable`: a normal redo always runs exactly what was stored), when
   empty (`409`, `no_instruction`) and over 20000 characters (`400`,

@@ -294,10 +294,19 @@ type RedoAllState = { done: number; total: number; failed: string[]; archived: s
 /** The longest instruction a proposal stores whole (core INSTRUCTION_CAP). */
 const INSTRUCTION_MAX = 20000;
 
-/** The readable instruction in a proposal's summary: the text after its first "Instruction:" heading ("" if none). */
+/**
+ * The readable instruction in a proposal's summary: the text after its first
+ * "Instruction:" heading (the same pattern core reads), without a trailing
+ * tail-shaped block (Redo-Of/Redo-Root, Instruction-Base64, Instruction-End
+ * lines) that did not verify. "" if there is no heading.
+ */
 function readableInstruction(summary: string): string {
-  const m = /(^|\n)Instruction:\n/.exec(summary);
-  return m ? summary.slice(m.index + m[0].length).trim() : "";
+  const m = /(^|\n\n)Instruction:\n/.exec(summary);
+  if (!m) return "";
+  return summary
+    .slice(m.index + m[0].length)
+    .replace(/\n\n(?:Redo-Of: \S+\n(?:Redo-Root: \S+\n)?)?Instruction-Base64: [A-Za-z0-9+/=]*\nInstruction-End: [^\n]*\s*$/, "")
+    .trim();
 }
 
 /** Redo refusals that another try cannot change: the Redo button is not offered again. */
@@ -434,6 +443,8 @@ function ReviewCard({
             result.reason === "no_instruction" ||
             (instruction !== undefined && (result.reason === "too_long" || result.reason === "forgotten")),
         });
+        // Keep the edit box only while the edit itself can be fixed; close it after a final refusal.
+        if (instruction !== undefined && !["too_long", "forgotten", "no_instruction"].includes(result.reason)) setEditing(null);
         // Not the review shown, or merged already: reload so the card shows what is there now.
         if (result.reason === "changed" || result.reason === "already_merged") onChanged();
       }

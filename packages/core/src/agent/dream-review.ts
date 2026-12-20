@@ -1036,7 +1036,9 @@ export class DreamReviews {
         const body = (await this.git.raw(["log", "-1", "--format=%b", `refs/heads/${review.branch}`])).trim();
         // A redo whose own original is still pending (a crash before it was
         // archived): settle that one first, or the chain would fork.
-        const own = proposalTail(body);
+        // familyLinks, not proposalTail: Edit and redo runs bodies whose tail
+        // does not verify, and their links must still set the new redo's root.
+        const own = familyLinks(body);
         if (own?.redoOf && (await this.pendingReview(own.redoOf))) {
           return {
             ok: false,
