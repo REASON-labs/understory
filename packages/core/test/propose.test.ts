@@ -170,10 +170,10 @@ describe("redo a proposal on current notes", () => {
   /** A proposer bound to this memory: proposeMutation with a stub run, recording what it was asked. */
   function proposer(runner: never, during?: () => Promise<void>) {
     const asked: string[] = [];
-    const fn = async (instruction: string, redoOf: string) => {
+    const fn = async (instruction: string, redoOf: string, redoRoot?: string) => {
       asked.push(instruction);
       await during?.();
-      return proposeMutation(kb, instruction, { redoOf }, runner);
+      return proposeMutation(kb, instruction, { redoOf, redoRoot }, runner);
     };
     return { asked, fn };
   }
@@ -424,6 +424,81 @@ describe("redo a proposal on current notes", () => {
     expect((await reviews.acceptAll([a])).results).toMatchObject([{ id: a, status: "skipped" }]);
     expect(await exists("billing.md")).toBe(false);
     expect(await exists("billing-2.md")).toBe(true);
+  });
+
+  /** A redo commit made by hand (what a crash, or an older run, leaves behind). */
+  const handRedo = async (file: string, redoOf: string, redoRoot?: string) =>
+    (
+      await runInDreamWorktree(kb, async (w) => {
+        await w.writeConcept(file, fm(path.basename(file, ".md")), `# ${file}\n`, `Wrote ${file}.`);
+        return { keep: true, title: `${PROPOSAL_TITLE_PREFIX} 1 concept(s): billing again`, body: proposalBody(`Wrote ${file}.`, "add billing", redoOf, redoRoot) };
+      })
+    ).branch!.slice("dream/".length);
+
+  it("S1: a redo of a crashed redo is refused while the first original is still pending", async () => {
+    const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    const b = await handRedo("/billing-2.md", a); // crash: A was never archived
+    const reviews = new DreamReviews(kb);
+    const p = proposer(writes("/billing-3.md"));
+
+    expect(await reviews.redo(b, p.fn)).toMatchObject({ ok: false, reason: "original_pending" });
+    expect(p.asked).toEqual([]);
+    expect(branches().sort()).toEqual([`dream/${a}`, `dream/${b}`].sort());
+  });
+
+  it("S1: a pending redo whose chain starts at a pending original blocks it (Redo-Root)", async () => {
+    const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    const b = await handRedo("/billing-2.md", a);
+    const c = await handRedo("/billing-3.md", b, a);
+    // B archived, A left behind (what the S1 sequence ends with).
+    execFileSync("git", ["-C", root, "update-ref", `refs/thelibrary/replaced/${b}`, sha(`refs/heads/dream/${b}`)]);
+    execFileSync("git", ["-C", root, "branch", "-D", `dream/${b}`]);
+    const reviews = new DreamReviews(kb);
+
+    expect((await reviews.list()).find((r) => r.id === a)).toMatchObject({ replacedBy: c });
+    expect(await reviews.accept(a)).toMatchObject({ ok: false, reason: "replaced", by: c });
+    expect((await reviews.acceptAll([a, c])).results).toMatchObject([
+      { id: a, status: "skipped" },
+      { id: c, status: "accepted" },
+    ]);
+    expect(await exists("billing.md")).toBe(false);
+    expect(await exists("billing-3.md")).toBe(true);
+  });
+
+  it("S2: the first original of a chain, restored while the last redo is pending, is blocked", async () => {
+    const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    const reviews = new DreamReviews(kb);
+    const b = await reviews.redo(a, proposer(writes("/billing-b.md")).fn);
+    if (!b.ok) throw new Error(JSON.stringify(b));
+    const c = await reviews.redo(b.id, proposer(writes("/billing-c.md")).fn);
+    if (!c.ok) throw new Error(JSON.stringify(c));
+    expect((await reviews.list()).find((r) => r.id === c.id)).toMatchObject({ redoOf: b.id, redoRoot: a });
+    restore(a);
+
+    expect((await reviews.list()).find((r) => r.id === a)).toMatchObject({ replacedBy: c.id });
+    expect(await reviews.redo(a, proposer(writes("/billing-d.md")).fn)).toMatchObject({ ok: false, reason: "already_redone" });
+    expect((await reviews.acceptAll([a, c.id])).results).toMatchObject([
+      { id: a, status: "skipped" },
+      { id: c.id, status: "accepted" },
+    ]);
+    expect(await exists("billing.md")).toBe(false);
+    expect(await exists("billing-c.md")).toBe(true);
+  });
+
+  it("S3: the first original of a chain, restored after the last redo was accepted, cannot be accepted", async () => {
+    const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    const reviews = new DreamReviews(kb);
+    const b = await reviews.redo(a, proposer(writes("/billing-b.md")).fn);
+    if (!b.ok) throw new Error(JSON.stringify(b));
+    const c = await reviews.redo(b.id, proposer(writes("/billing-c.md")).fn);
+    if (!c.ok) throw new Error(JSON.stringify(c));
+    expect((await reviews.accept(c.id)).ok).toBe(true);
+    restore(a);
+
+    expect((await reviews.list()).find((r) => r.id === a)).toMatchObject({ replacedMerged: true });
+    expect(await reviews.accept(a)).toMatchObject({ ok: false, reason: "replaced" });
+    expect((await reviews.acceptAll([a])).results).toMatchObject([{ id: a, status: "skipped" }]);
+    expect(await exists("billing.md")).toBe(false);
   });
 
   it("reports a redo that landed before its final step as landed, not discarded", async () => {

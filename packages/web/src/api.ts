@@ -101,6 +101,8 @@ export interface DreamReview {
   liveCommitsSince: number;
   /** A proposal made by Redo: the id of the original, archived at refs/thelibrary/replaced/<id>. */
   redoOf?: string;
+  /** With redoOf: the first original of the redo chain. */
+  redoRoot?: string;
   /** A pending proposal that redoes this one: check it, then reject this (it cannot be accepted meanwhile). */
   replacedBy?: string;
   /** replacedBy is the commit of a redo already accepted: reject this. */

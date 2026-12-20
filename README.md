@@ -579,20 +579,26 @@ curl -X POST localhost:3800/api/dream/reviews/<id>/redo     # redo a proposal on
   its branch moves to `refs/thelibrary/replaced/<id>`, so it is no longer
   listed or acceptable, but nothing is lost. `GET /api/dream/replaced` lists
   the archived originals (read-only; any token that can read). Restoring one
-  is only useful after its redo was **rejected**: then
+  is only useful once no redo of it is pending or accepted anywhere down its
+  chain (every redo in the chain was **rejected**): then
   `git -C <bundle> branch dream/<id> refs/thelibrary/replaced/<id> && git -C <bundle> update-ref -d refs/thelibrary/replaced/<id>`
-  brings it back as a pending review. While the redo is pending, or once it
-  was accepted, a restored original cannot be accepted (see below).
-  The link is the `redoOf` in the redo's own commit: while a pending proposal
-  redoes another pending one (a restore done too early, or a crash mid-redo),
-  the original is marked `replacedBy`, Accept refuses it (`409`, `replaced`),
+  brings it back as a pending review. While any redo in its chain is pending,
+  or once one was accepted, a restored original cannot be accepted (see below).
+  The link is in each redo's own commit: `Redo-Of: <id>` (the proposal it
+  redid) and `Redo-Root: <id>` (the first original of the chain; a redo of a
+  redo keeps the same root). Both are checked against the stored instruction.
+  While a pending proposal names a pending one in either line (a restore done
+  too early, or a crash mid-redo, also across a chain A, B, C), that one is
+  marked `replacedBy`, Accept refuses it (`409`, `replaced`),
   Merge all skips it, and it cannot be redone again; the web UI shows
   "Replaced by …: check it, then Reject this" with no Accept or Redo. The same
   holds once a redo of it was accepted (its commit, with that `redoOf`, is in
   the live history; for example after a crash mid-redo, or a restore after
   accepting the redo): Accept refuses (`409`, `replaced`), Merge all skips it,
   Redo refuses, and the UI says "A redo of this (commit …) was already
-  accepted: Reject this". If the
+  accepted: Reject this". A redo of a redo is refused (`409`,
+  `original_pending`) while its own original is still pending: reject the
+  original first (or accept this one). If the
   archive step fails (for example the ref already exists), the new proposal is
   discarded and the original kept.
   If the original is accepted or rejected while the redo runs, the new
@@ -618,6 +624,9 @@ curl -X POST localhost:3800/api/dream/reviews/<id>/redo     # redo a proposal on
   If you reject a redo in the moment before the redo finishes, the original is
   still archived (neither is pending); nothing is lost: restore it with the
   `git branch` recipe above.
+  Undoing an accepted redo (dream undo) does not unblock its originals: the
+  redo's commit stays in history, so they still read as "already accepted".
+  Re-send the instruction by hand if you want it again.
 - Merge all and Redo are approval routes, like Accept.
 - The dream's trace is kept in the live `.traces/` either way.
 - Pending reviews also show under `reviews` in `/api/dream/status`, and the

@@ -264,7 +264,7 @@ function ModeLine({ status }: { status: DreamStatus }) {
 type Outcome =
   | { kind: "accepted"; result: Extract<AcceptResult, { ok: true }> }
   | { kind: "error"; text: string; conflicts?: string[]; conflict?: boolean }
-  | { kind: "redone"; id: string };
+  | { kind: "redone"; id: string; landed?: boolean };
 
 function conflictText(review: DreamReview): string {
   return review.kind === "proposal"
@@ -341,7 +341,7 @@ function ReviewCard({
     try {
       const result = await api.redoReview(review.id);
       if (result.ok) {
-        setOutcome({ kind: "redone", id: result.id });
+        setOutcome({ kind: "redone", id: result.id, landed: result.landed === true });
         onChanged();
       } else {
         // Still in conflict: keep the paths and the Redo button.
@@ -462,8 +462,16 @@ function ReviewCard({
         )}
         {outcome?.kind === "redone" && (
           <div className="mt-3 rounded-lg border border-amber-800 bg-amber-950/40 p-3 text-sm text-amber-200">
-            Redone: a new proposal (<span className="font-mono">{outcome.id}</span>) waits for you to accept it. This one is
-            archived at <span className="font-mono">refs/thelibrary/replaced/{review.id}</span>.
+            {outcome.landed ? (
+              <>
+                Its redo (<span className="font-mono">{outcome.id}</span>) was already accepted; nothing more to do here.
+              </>
+            ) : (
+              <>
+                Redone: a new proposal (<span className="font-mono">{outcome.id}</span>) waits for you to accept it. This one is
+                archived at <span className="font-mono">refs/thelibrary/replaced/{review.id}</span>.
+              </>
+            )}
           </div>
         )}
         {review.replacedBy && (

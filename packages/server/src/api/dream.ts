@@ -137,7 +137,7 @@ export function dreamRouter(kb: KnowledgeBase, label: string | null = null): Rou
   router.post("/dream/reviews/:id/redo", async (req, res) => {
     const r = reviews();
     if (!r) return void res.status(404).json({ ok: false, reason: "not_found" });
-    const result = await r.redo(req.params.id, (instruction, redoOf) => proposeMutation(kb, instruction, { redoOf }));
+    const result = await r.redo(req.params.id, (instruction, redoOf, redoRoot) => proposeMutation(kb, instruction, { redoOf, redoRoot }));
     if (result.ok) return void res.json(result);
     const status =
       result.reason === "not_found" ? 404 : result.reason === "error" || result.reason === "failed" ? 500 : 409;
