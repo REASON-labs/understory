@@ -662,6 +662,73 @@ describe("redo a proposal on current notes", () => {
     expect(branches()).toEqual([]);
   });
 
+  /** Redo of the newest member of `id`'s family, as the proposer is asked. */
+  const bodyOf = (id: string) =>
+    execFileSync("git", ["-C", root, "log", "-1", "--format=%b", `refs/heads/dream/${id}`], { encoding: "utf8", maxBuffer: 1 << 24 }).trim();
+
+  it("Edit and redo: a possibly cut legacy proposal runs the edited instruction, stored whole for later redos", async () => {
+    const cut = await legacy(`Added legacy.\n\nInstruction:\n${"q".repeat(2000)}`);
+    const reviews = new DreamReviews(kb);
+    expect(await reviews.redo(cut, proposer(writes("/x.md")).fn)).toMatchObject({ ok: false, reason: "truncated" });
+    const edited = `${"q".repeat(2000)} and the rest of it`;
+    const p = proposer(writes("/billing-2.md"));
+
+    const b = await reviews.redo(cut, p.fn, (await reviews.get(cut))!.sha, `  ${edited}\n`);
+
+    if (!b.ok) throw new Error(JSON.stringify(b));
+    expect(p.asked).toEqual([edited]);
+    expect(b).toMatchObject({ redoOf: cut, archived: `refs/thelibrary/replaced/${cut}` });
+    expect(storedInstruction(bodyOf(b.id))).toEqual({ ok: true, instruction: edited });
+    expect(await exists("billing-2.md")).toBe(false); // waits for Accept
+    // Later redos need no edit.
+    const p2 = proposer(writes("/billing-3.md"));
+    expect((await reviews.redo(b.id, p2.fn)).ok).toBe(true);
+    expect(p2.asked).toEqual([edited]);
+  });
+
+  it("Edit and redo: a proposal with no stored instruction can be given one", async () => {
+    const none = await legacy("Added legacy.");
+    const p = proposer(writes("/billing-2.md"));
+    const b = await new DreamReviews(kb).redo(none, p.fn, undefined, "add billing");
+    expect(b).toMatchObject({ ok: true, redoOf: none });
+    expect(p.asked).toEqual(["add billing"]);
+  });
+
+  it("Edit and redo: refused for a whole stored instruction, an empty or too long edit, a forgotten source, a stale sha and a non-newest family member", async () => {
+    const reviews = new DreamReviews(kb);
+    const p = proposer(writes("/billing-2.md"));
+    const whole = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    expect(await reviews.redo(whole, p.fn, undefined, "something else")).toMatchObject({ ok: false, reason: "not_editable" });
+
+    const cut = await legacy(`Added legacy.\n\nInstruction:\n${"q".repeat(2000)}`);
+    expect(await reviews.redo(cut, p.fn, undefined, "  \n ")).toMatchObject({ ok: false, reason: "no_instruction" });
+    expect(await reviews.redo(cut, p.fn, undefined, "w".repeat(INSTRUCTION_CAP + 1))).toMatchObject({ ok: false, reason: "too_long" });
+    const url = "https://example.com/secret-memo";
+    await addTombstones(root, [url]);
+    expect(await reviews.redo(cut, p.fn, undefined, `add notes from ${url}`)).toMatchObject({ ok: false, reason: "forgotten" });
+    expect(await reviews.redo(cut, p.fn, "0".repeat(40), "add billing")).toMatchObject({ ok: false, reason: "changed" });
+    // A newer pending redo of the same family (a hand-made crash redo of the cut one) blocks it.
+    await handRedo("/billing-3.md", cut);
+    expect(await reviews.redo(cut, p.fn, undefined, "add billing")).toMatchObject({ ok: false, reason: "already_redone" });
+    expect(p.asked).toEqual([]);
+    expect(branches()).toContain(`dream/${cut}`);
+  });
+
+  it("a 20000-character instruction is stored whole through propose, redo and redo again", async () => {
+    const big = `${"abcdefghij ".repeat(1818)}end`.slice(0, INSTRUCTION_CAP);
+    expect(big.length).toBe(INSTRUCTION_CAP);
+    const a = (await proposeMutation(kb, big, {}, writes("/billing.md"))).review!.id;
+    expect(storedInstruction(bodyOf(a))).toEqual({ ok: true, instruction: big.trim() });
+    const reviews = new DreamReviews(kb);
+    const p = proposer(writes("/billing-2.md"));
+    const b = await reviews.redo(a, p.fn);
+    if (!b.ok) throw new Error(JSON.stringify(b));
+    const c = await reviews.redo(b.id, p.fn);
+    if (!c.ok) throw new Error(JSON.stringify(c));
+    expect(p.asked).toEqual([big.trim(), big.trim()]);
+    expect(storedInstruction(bodyOf(c.id))).toEqual({ ok: true, instruction: big.trim() });
+  });
+
   it("S3: the first original of a chain, restored after the last redo was accepted, cannot be accepted", async () => {
     const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
     const reviews = new DreamReviews(kb);

@@ -323,7 +323,9 @@ export type RedoResult =
         | "original_pending"
         | "changed"
         | "already_merged"
-        | "forgotten";
+        | "forgotten"
+        | "not_editable"
+        | "too_long";
       message: string;
     }
   /**
@@ -989,8 +991,16 @@ export class DreamReviews {
    *
    * A failed run, or one that changes nothing, leaves the original pending.
    * Dreams are refused (reject one; the next dream runs against current notes).
+   *
+   * Edit and redo: `edited` replaces the stored instruction, only for a
+   * proposal whose stored one cannot be run as it is (possibly cut, or
+   * missing). A whole stored instruction is always run as it is
+   * (not_editable), so a normal redo stays exactly reproducible. The edited
+   * text is checked like a stored one (forgotten sources), must be non-empty
+   * and at most INSTRUCTION_CAP chars (so the new proposal stores it whole),
+   * and everything else (family rule, sha check, archive) is unchanged.
    */
-  async redo(id: string, propose: Proposer, expectedSha?: string): Promise<RedoResult> {
+  async redo(id: string, propose: Proposer, expectedSha?: string, edited?: string): Promise<RedoResult> {
     const key = this.redoKey(id);
     if (redoing.has(key)) return { ok: false, reason: "busy", message: "This proposal is already being redone." };
     redoing.add(key);
@@ -1034,7 +1044,25 @@ export class DreamReviews {
             message: `Its original ${own.redoOf} is still pending. Reject the original first (or accept this one), then redo.`,
           };
         }
-        const stored = storedInstruction(body);
+        const fromStore = storedInstruction(body);
+        if (edited !== undefined && fromStore.ok) {
+          return {
+            ok: false,
+            reason: "not_editable",
+            message: "This proposal's instruction is stored whole, so it is redone exactly as it is; an edited instruction is only taken when the stored one may be cut or is missing.",
+          };
+        }
+        if (edited !== undefined && !edited.trim()) {
+          return { ok: false, reason: "no_instruction", message: "The edited instruction is empty. Write the instruction to run, or reject this proposal." };
+        }
+        if (edited !== undefined && edited.trim().length > INSTRUCTION_CAP) {
+          return {
+            ok: false,
+            reason: "too_long",
+            message: `The edited instruction is ${edited.trim().length} characters; at most ${INSTRUCTION_CAP} can be stored whole. Shorten it.`,
+          };
+        }
+        const stored: StoredInstruction = edited !== undefined ? { ok: true, instruction: edited.trim() } : fromStore;
         if (stored.ok) {
           // As memory_add: an instruction that mentions a forgotten source is refused.
           const hits = await forgottenInText(this.kb.bundle.root, stored.instruction);
@@ -1051,13 +1079,17 @@ export class DreamReviews {
           return { ok: "run", instruction: stored.instruction, sha, root };
         }
         return stored.reason === "missing"
-          ? { ok: false, reason: "no_instruction", message: "This proposal has no stored instruction to run again. Reject it, or merge it by hand." }
+          ? {
+              ok: false,
+              reason: "no_instruction",
+              message: "This proposal has no stored instruction to run again. Use Edit and redo to write it, reject it, or merge it by hand.",
+            }
           : {
               ok: false,
               reason: "truncated",
               message:
                 "This proposal's stored instruction may have been cut, so running it again could do something different. " +
-                "Re-send the instruction by hand (or ask the agent to propose it again), then reject this one.",
+                "Use Edit and redo to check and complete it, or reject this one.",
             };
       });
       if (checked.ok !== "run") return checked;

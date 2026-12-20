@@ -334,8 +334,12 @@ export const api = {
   /** Merge all: only the reviews the user was shown (ids, and each one's tip commit). */
   acceptAllReviews: (ids: string[], shas: Record<string, string> = {}) =>
     approvalPost<AcceptAllResult>("/api/dream/reviews/accept-all", { ids, shas }),
-  redoReview: (id: string, sha?: string) =>
-    approvalPost<RedoResult>(`/api/dream/reviews/${encodeURIComponent(id)}/redo`, sha ? { sha } : undefined),
+  /** `instruction`: Edit and redo, for a proposal whose stored instruction may be cut or is missing. */
+  redoReview: (id: string, sha?: string, instruction?: string) =>
+    approvalPost<RedoResult>(
+      `/api/dream/reviews/${encodeURIComponent(id)}/redo`,
+      sha || instruction !== undefined ? { ...(sha ? { sha } : {}), ...(instruction !== undefined ? { instruction } : {}) } : undefined
+    ),
   undoDream: (commit: string) => approvalPost<UndoResult>(`/api/dream/undo/${encodeURIComponent(commit)}`),
   dreamNow: () => post<{ started: true } | { error: string }>("/api/dream/run"),
 };
