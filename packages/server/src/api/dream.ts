@@ -93,6 +93,14 @@ export function dreamRouter(kb: KnowledgeBase, label: string | null = null): Rou
     }
   });
 
+  /**
+   * Originals that Redo replaced (archived at refs/thelibrary/replaced/<id>),
+   * newest first. Read-only; the README shows the one-line git restore.
+   */
+  router.get("/dream/replaced", async (_req, res) => {
+    res.json((await reviews()?.replaced()) ?? []);
+  });
+
   router.get("/dream/reviews/:id", async (req, res) => {
     const review = await reviews()?.get(req.params.id);
     if (!review) return void res.status(404).json({ error: "no such review" });
@@ -118,11 +126,13 @@ export function dreamRouter(kb: KnowledgeBase, label: string | null = null): Rou
 
   /**
    * Redo a proposal on current notes: run its stored instruction again as a
-   * new proposal (the propose path, nothing applied), marked as redoing this
-   * one. The old one stays pending, marked replacedBy, for the human to reject
-   * after checking the new one. Waits for the whole agent run. 409 when
-   * refused (a dream, a missing or possibly cut instruction, already redone,
-   * already running, nothing to change). An approval route.
+   * new proposal (the propose path, nothing applied), marked redoOf. The
+   * original is then archived at refs/thelibrary/replaced/<id> (no longer
+   * pending, restorable by hand), so one instruction never has two pending
+   * reviews. Waits for the whole agent run. 409 when refused (a dream, a
+   * missing or possibly cut instruction, already running, nothing to change,
+   * or obsolete: the original was accepted or rejected meanwhile and the redo
+   * was discarded). An approval route.
    */
   router.post("/dream/reviews/:id/redo", async (req, res) => {
     const r = reviews();

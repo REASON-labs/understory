@@ -63,15 +63,11 @@ export interface DreamReview {
   base: string;
   /** Commits made to the live bundle since then; nonzero means accept will merge. */
   liveCommitsSince: number;
-  /** A proposal made by redo: the id of the proposal it redoes (which may still be pending). */
-  redoOf?: string;
   /**
-   * Set by list(): a proposal that redoes this one. Pending: check that one,
-   * then reject this. Already accepted (replacedMerged): reject this.
+   * A proposal made by redo: the id of the proposal it redoes. That original
+   * is no longer pending; it is kept at refs/thelibrary/replaced/<id>.
    */
-  replacedBy?: string;
-  /** The redo in replacedBy was already accepted into the live memory. */
-  replacedMerged?: boolean;
+  redoOf?: string;
 }
 
 export type AcceptResult =
@@ -87,8 +83,6 @@ export type AcceptResult =
   | { ok: false; reason: "forgotten"; files: string[]; message: string }
   /** A redo of this proposal is running; nothing was merged. Try again once it finishes. */
   | { ok: false; reason: "busy"; message: string }
-  /** A redo of this proposal was already accepted; merging this too would land it twice. */
-  | { ok: false; reason: "replaced"; by: string; message: string }
   | { ok: false; reason: "error"; message: string };
 
 export type UndoResult =
@@ -220,11 +214,19 @@ export interface AcceptAllResult {
 }
 
 export type RedoResult =
-  /** The new review waiting for a human. The old one stays pending until a human rejects it. */
-  | { ok: true; id: string; branch: string; redoOf: string }
+  /**
+   * The new review waiting for a human. The original is no longer pending:
+   * it was archived at `archived` (refs/thelibrary/replaced/<id>).
+   */
+  | { ok: true; id: string; branch: string; redoOf: string; archived: string }
   | { ok: false; reason: "not_found" }
   /** Refused before anything ran. */
-  | { ok: false; reason: "not_a_proposal" | "no_instruction" | "truncated" | "busy" | "already_redone"; message: string }
+  | { ok: false; reason: "not_a_proposal" | "no_instruction" | "truncated" | "busy"; message: string }
+  /**
+   * The original was accepted or rejected while the redo ran, so the new
+   * review would have repeated it; it was discarded.
+   */
+  | { ok: false; reason: "obsolete"; message: string }
   /** The re-run failed or had nothing to change; the old review is kept. */
   | { ok: false; reason: "failed" | "nothing_to_change"; message: string }
   | { ok: false; reason: "error"; message: string };
@@ -236,7 +238,22 @@ export type RedoResult =
  */
 export type Proposer = (instruction: string, redoOf: string) => Promise<ProposalResult>;
 
-/** Reviews being redone right now (bundle root + id), so a double click runs once. */
+/** Where redo keeps the proposals it replaced: refs/thelibrary/replaced/<id>. Not listed as reviews. */
+export const REPLACED_REF_PREFIX = "refs/thelibrary/replaced/";
+
+/** An original a redo replaced, kept at its ref (read-only; restorable by hand). */
+export interface ReplacedProposal {
+  id: string;
+  ref: string;
+  /** When the original proposal was made. */
+  createdAt: string;
+  title: string;
+}
+
+/**
+ * Reviews being redone right now (bundle root + id). Set synchronously as
+ * redo() starts; accept() refuses these under the write lock.
+ */
 const redoing = new Set<string>();
 
 /** Sort key for ids (stamp, then the -n suffix numerically, none = 1): oldest first. */
@@ -291,53 +308,7 @@ export class DreamReviews {
       if (!ID_PATTERN.test(id)) continue; // someone else's branch; not ours to show
       reviews.push(await this.describe(id));
     }
-    // A redo still pending marks the proposal it redoes...
-    for (const r of reviews) {
-      const old = r.redoOf && r.kind === "proposal" ? reviews.find((x) => x.id === r.redoOf) : undefined;
-      if (old && old.kind === "proposal" && !old.replacedBy) old.replacedBy = r.id;
-    }
-    // ...and so does one already accepted, so the same instruction cannot land twice.
-    const merged = reviews.some((r) => r.kind === "proposal" && !r.replacedBy) ? await this.mergedRedos() : new Map();
-    for (const r of reviews) {
-      const by = r.kind === "proposal" && !r.replacedBy ? merged.get(r.id) : undefined;
-      if (by) Object.assign(r, { replacedBy: by, replacedMerged: true });
-    }
     return reviews;
-  }
-
-  /**
-   * Redos already accepted into the live memory: proposal id they redo ->
-   * the redo's id (from its accept merge; its commit hash if none is found).
-   * Read from proposal commits reachable from HEAD that carry a writer-made
-   * tail with Redo-Of. An accept later undone still counts (conservative:
-   * the old proposal stays refused; reject it and propose again if needed).
-   */
-  private async mergedRedos(): Promise<Map<string, string>> {
-    const out = await this.git
-      .raw(["log", "HEAD", "-E", "--grep=^Redo-Of: ", "--format=%H%x00%s%x00%B%x1e"])
-      .catch(() => "");
-    const redoCommits = new Map<string, string>(); // redo commit -> id it redoes
-    for (const rec of out.split("\x1e")) {
-      const [hash, subject, body] = rec.replace(/^\n/, "").split("\0");
-      if (!hash || !subject?.startsWith(PROPOSAL_TITLE_PREFIX)) continue;
-      const redoOf = proposalTail((body ?? "").trim())?.redoOf;
-      if (redoOf) redoCommits.set(hash.trim(), redoOf);
-    }
-    const result = new Map<string, string>();
-    if (redoCommits.size === 0) return result;
-    // Name each redo by the review id in its accept merge's subject.
-    const merges = await this.git
-      .raw(["log", "HEAD", "--first-parent", "--merges", "--format=%P%x00%s"])
-      .catch(() => "");
-    const acceptedAs = new Map<string, string>();
-    for (const line of merges.split("\n")) {
-      const [parents, subject] = line.split("\0");
-      const m = new RegExp(`^${DREAM_COMMIT_PREFIX} accept ${DREAM_BRANCH_PREFIX}(\\S+) `).exec(subject ?? "");
-      const second = parents?.trim().split(/\s+/)[1];
-      if (m && second) acceptedAs.set(second, m[1]);
-    }
-    for (const [hash, redoOf] of redoCommits) result.set(redoOf, acceptedAs.get(hash) ?? hash.slice(0, 8));
-    return result;
   }
 
   async get(id: string): Promise<DreamReview | null> {
@@ -372,21 +343,11 @@ export class DreamReviews {
    * entries, and every index.md is regenerated.
    */
   async accept(id: string): Promise<AcceptResult> {
-    if (redoing.has(this.redoKey(id))) {
-      return { ok: false, reason: "busy", message: "A redo of this proposal is running; try again once it finishes." };
-    }
-    if (ID_PATTERN.test(id)) {
-      const by = (await this.mergedRedos()).get(id);
-      if (by) {
-        return {
-          ok: false,
-          reason: "replaced",
-          by,
-          message: `Not merged: its redo ${by} was already accepted, so merging this too would apply the same change twice. Reject this one.`,
-        };
-      }
-    }
     return this.kb.withWriteLock(async () => {
+      // Checked under the lock: redo() archives the original under it too.
+      if (redoing.has(this.redoKey(id))) {
+        return { ok: false, reason: "busy", message: "A redo of this proposal is running; try again once it finishes." } as const;
+      }
       if (!(await this.exists(id))) return { ok: false, reason: "not_found" } as const;
       const branch = DREAM_BRANCH_PREFIX + id;
 
@@ -659,8 +620,7 @@ export class DreamReviews {
    * oldest first, each through accept() (which takes the write lock itself,
    * so other writes can run between them). One failing never stops the rest:
    * a conflicting review stays untouched, as a single accept leaves it. Ids no
-   * longer pending, proposals replaced by a pending redo, and proposals being
-   * redone are skipped. A later review can conflict with an earlier one
+   * longer pending and proposals being redone are skipped. A later review can conflict with an earlier one
    * merged in the same batch.
    */
   async acceptAll(ids: string[]): Promise<AcceptAllResult> {
@@ -674,16 +634,6 @@ export class DreamReviews {
         continue;
       }
       const who = { id, kind: r.kind, title: r.title };
-      if (r.replacedBy) {
-        results.push({
-          ...who,
-          status: "skipped",
-          message: r.replacedMerged
-            ? `its redo ${r.replacedBy} was already accepted; reject this`
-            : `replaced by ${r.replacedBy}; check that one, then reject this`,
-        });
-        continue;
-      }
       let res: AcceptResult;
       try {
         res = await this.accept(id);
@@ -694,7 +644,7 @@ export class DreamReviews {
       else if (res.reason === "conflict") results.push({ ...who, status: "conflict", conflicts: res.conflicts });
       else if (res.reason === "forgotten") results.push({ ...who, status: "forgotten", files: res.files, message: res.message });
       else if (res.reason === "not_found") results.push({ ...who, status: "skipped", message: "no longer pending" });
-      else if (res.reason === "busy" || res.reason === "replaced") results.push({ ...who, status: "skipped", message: res.message });
+      else if (res.reason === "busy") results.push({ ...who, status: "skipped", message: res.message });
       else results.push({ ...who, status: "error", message: res.message });
     }
     const count = (s: AcceptAllItem["status"]) => results.filter((x) => x.status === s).length;
@@ -711,52 +661,57 @@ export class DreamReviews {
   /**
    * Run a proposal's stored instruction again, as a new proposal against the
    * current live memory, through `propose` (proposeMutation, the propose
-   * path). Nothing is applied and nothing is removed: the result is a new
-   * review, marked as redoing this one, for a human to accept; this one stays
-   * pending (list() marks it replacedBy) until the human rejects it. Dreams
-   * are refused (reject one; the next dream runs against current notes), and
-   * so is a proposal whose stored instruction is missing or may be cut, or
-   * that already has a pending redo.
+   * path). Nothing is applied: the result is a new review (marked redoOf) for
+   * a human to accept. Never leaves two pending reviews for one instruction:
+   *
+   * 1. Marked as redoing at once (synchronously), so accept() refuses it; then,
+   *    under the write lock, it must be a pending proposal with a stored
+   *    instruction that is whole.
+   * 2. The agent runs outside the lock (a worktree; the live memory is untouched).
+   * 3. Under the write lock again: if the original is still pending it is
+   *    archived (its branch moves to refs/thelibrary/replaced/<id>, so it is
+   *    no longer listed but can be restored by hand). If it was accepted or
+   *    rejected meanwhile, the new review is discarded as obsolete.
+   *
+   * A failed run, or one that changes nothing, leaves the original pending.
+   * Dreams are refused (reject one; the next dream runs against current notes).
    */
   async redo(id: string, propose: Proposer): Promise<RedoResult> {
-    const review = (await this.list()).find((r) => r.id === id);
-    if (!review) return { ok: false, reason: "not_found" };
-    if (review.kind !== "proposal") {
-      return {
-        ok: false,
-        reason: "not_a_proposal",
-        message: "Only an agent proposal can be redone. Reject this dream; the next dream runs against your current notes.",
-      };
-    }
-    if (review.replacedBy) {
-      return {
-        ok: false,
-        reason: "already_redone",
-        message: review.replacedMerged
-          ? `This proposal's redo ${review.replacedBy} was already accepted. Reject this one.`
-          : `This proposal was already redone as ${review.replacedBy}. Check that one, then reject this.`,
-      };
-    }
-    const body = (await this.git.raw(["log", "-1", "--format=%b", review.branch])).trim();
-    const stored = storedInstruction(body);
-    if (!stored.ok) {
-      return stored.reason === "missing"
-        ? { ok: false, reason: "no_instruction", message: "This proposal has no stored instruction to run again. Reject it, or merge it by hand." }
-        : {
-            ok: false,
-            reason: "truncated",
-            message:
-              "This proposal's stored instruction may have been cut, so running it again could do something different. " +
-              "Re-send the instruction by hand (or ask the agent to propose it again), then reject this one.",
-          };
-    }
     const key = this.redoKey(id);
     if (redoing.has(key)) return { ok: false, reason: "busy", message: "This proposal is already being redone." };
     redoing.add(key);
     try {
+      const checked = await this.kb.withWriteLock(async (): Promise<RedoResult | { ok: "run"; instruction: string; sha: string }> => {
+        const review = await this.get(id);
+        if (!review) return { ok: false, reason: "not_found" };
+        if (review.kind !== "proposal") {
+          return {
+            ok: false,
+            reason: "not_a_proposal",
+            message: "Only an agent proposal can be redone. Reject this dream; the next dream runs against your current notes.",
+          };
+        }
+        const body = (await this.git.raw(["log", "-1", "--format=%b", review.branch])).trim();
+        const stored = storedInstruction(body);
+        if (stored.ok) {
+          const sha = (await this.git.raw(["rev-parse", "--verify", `refs/heads/${review.branch}`])).trim();
+          return { ok: "run", instruction: stored.instruction, sha };
+        }
+        return stored.reason === "missing"
+          ? { ok: false, reason: "no_instruction", message: "This proposal has no stored instruction to run again. Reject it, or merge it by hand." }
+          : {
+              ok: false,
+              reason: "truncated",
+              message:
+                "This proposal's stored instruction may have been cut, so running it again could do something different. " +
+                "Re-send the instruction by hand (or ask the agent to propose it again), then reject this one.",
+            };
+      });
+      if (checked.ok !== "run") return checked;
+
       let made: ProposalResult;
       try {
-        made = await propose(stored.instruction, id);
+        made = await propose(checked.instruction, id);
       } catch (err) {
         return { ok: false, reason: "error", message: (err as Error).message };
       }
@@ -770,10 +725,42 @@ export class DreamReviews {
           message: "Run against your current notes, the instruction changed nothing (it may already be in). Reject this proposal if so.",
         };
       }
-      return { ok: true, id: made.review.id, branch: made.review.branch, redoOf: id };
+      const fresh = made.review;
+      return await this.kb.withWriteLock(async (): Promise<RedoResult> => {
+        // Still the same original? (A branch of that name could be a newer review.)
+        const now = (await this.git.raw(["rev-parse", "--verify", "--quiet", `refs/heads/${DREAM_BRANCH_PREFIX}${id}`]).catch(() => "")).trim();
+        if (now !== checked.sha || fresh.id === id) {
+          await this.git.raw(["branch", "-D", fresh.branch]).catch(() => {});
+          return {
+            ok: false,
+            reason: "obsolete",
+            message: "The original was accepted or rejected while the redo ran, so the redo was discarded.",
+          };
+        }
+        const archived = REPLACED_REF_PREFIX + id;
+        // "" as the old value: never overwrite an archived original.
+        await this.git.raw(["update-ref", archived, now, ""]);
+        await this.git.raw(["update-ref", "-d", `refs/heads/${DREAM_BRANCH_PREFIX}${id}`, now]);
+        return { ok: true, id: fresh.id, branch: fresh.branch, redoOf: id, archived };
+      });
     } finally {
       redoing.delete(key);
     }
+  }
+
+  /** Originals that redo replaced, newest first: read-only, restorable by hand (see README). */
+  async replaced(): Promise<ReplacedProposal[]> {
+    const out = await this.git
+      .raw(["for-each-ref", "--sort=-creatordate", "--format=%(refname)%00%(creatordate:iso-strict)%00%(subject)", REPLACED_REF_PREFIX])
+      .catch(() => "");
+    return out
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const [ref, createdAt, title] = line.split("\0");
+        return { id: ref.slice(REPLACED_REF_PREFIX.length), ref, createdAt, title };
+      })
+      .filter((r) => ID_PATTERN.test(r.id));
   }
 
   private redoKey(id: string): string {
@@ -980,6 +967,8 @@ async function createFreeBranch(git: SimpleGit, head: string): Promise<string> {
   for (let n = 1; n <= 100; n++) {
     const name = `${DREAM_BRANCH_PREFIX}${stamp}${n === 1 ? "" : `-${n}`}`;
     if (await refExists(git, `refs/heads/${name}`)) continue;
+    // Ids are never reused: not by a deleted review's archived original either.
+    if (await refExists(git, REPLACED_REF_PREFIX + name.slice(DREAM_BRANCH_PREFIX.length))) continue;
     try {
       await git.raw(["branch", name, head]);
       return name;

@@ -122,9 +122,10 @@ export function accessFor(provided: string, config: AuthConfig): Access | null {
 export const APPROVAL_ROUTES: ReadonlyArray<{ method: string; path: RegExp }> = [
   // Case-insensitive: Express matches routes regardless of letter case, so
   // /DREAM/... reaches the same handler and must count as an approval route.
-  // Redo replaces a proposal (rejects it once its re-run waits as a new review).
+  // Redo replaces a proposal: its re-run waits as a new review and the original
+  // is archived (refs/thelibrary/replaced/<id>), so it is no longer pending.
   { method: "POST", path: /^\/dream\/reviews\/[^/]+\/(accept|reject|redo)\/?$/i },
-  // Merge all: accepts every pending review.
+  // Merge all: accepts the pending reviews named in the body.
   { method: "POST", path: /^\/dream\/reviews\/accept-all\/?$/i },
   // Undo a dream commit in the live memory (an accepted review or an apply-mode run).
   { method: "POST", path: /^\/dream\/undo\/[^/]+\/?$/i },

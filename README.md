@@ -566,19 +566,22 @@ curl -X POST localhost:3800/api/dream/reviews/<id>/redo     # redo a proposal on
   arrives meanwhile is never merged unseen; a missing or empty `ids` is `400`.
   One that clashes with your notes is left untouched and listed; the rest still
   merge. Each id comes back as `accepted`, `conflict`, `forgotten`, `skipped`
-  (no longer pending, replaced by a pending redo, or being redone) or `error`.
+  (no longer pending, or being redone) or `error`.
   A later review can clash with an earlier one merged in the same batch.
 - **Redo on current notes** (on a conflicting proposal, and **Redo all
   conflicting** after Merge all, or `redo`) runs the proposal's stored
   instruction again through the propose path, against the memory as it is now.
   The result is a new proposal (its summary starts `Redo of proposal <id>`,
-  and it lists `redoOf`) for you to accept. The old one is not removed: it
-  stays pending, marked `replacedBy` (in the web UI "Replaced by …: check the
-  new one, then Reject this"), and Merge all skips it. Once the redo is
-  accepted the old one stays marked (`replacedMerged`, "Redo … was accepted:
-  Reject this"): Merge all skips it and Accept refuses it (`409`, `replaced`),
-  so the same instruction cannot land twice. A proposal with a redo cannot be
-  redone again, and cannot be accepted while its redo is running (`busy`). Redo answers `409` for a dream (reject it; the next dream
+  and it lists `redoOf`) for you to accept. One instruction never has two
+  pending reviews: once the new proposal exists, the original is archived:
+  its branch moves to `refs/thelibrary/replaced/<id>`, so it is no longer
+  listed or acceptable, but nothing is lost. `GET /api/dream/replaced` lists
+  the archived originals (read-only). To bring one back as a pending review:
+  `git -C <bundle> branch dream/<id> refs/thelibrary/replaced/<id> && git -C <bundle> update-ref -d refs/thelibrary/replaced/<id>`.
+  If the original is accepted or rejected while the redo runs, the new
+  proposal is discarded (`409`, `obsolete`). A proposal cannot be accepted
+  while its redo is running (`busy`; Merge all skips it). A failed re-run, or
+  one that changes nothing, leaves the original pending. Redo answers `409` for a dream (reject it; the next dream
   runs against your current notes), for a proposal with no stored instruction,
   and for one whose stored instruction may be cut: proposals made before this
   feature kept only the first 2000 characters, and git's whitespace cleanup

@@ -166,7 +166,7 @@ describe("with AUTH_TOKEN_PROPOSE", () => {
 describe("redo a proposal over /api", () => {
   beforeEach(() => start({ full: FULL, approve: APPROVE, propose: PROPOSE }));
 
-  it("needs the approval token, and adds a new proposal run on current notes next to the old one", async () => {
+  it("needs the approval token, and replaces the proposal with one run on current notes, archiving the original", async () => {
     const c = await client(PROPOSE);
     await c.callTool({ name: "memory_add", arguments: { content: "Billing runs on the 1st." } });
     await c.close();
@@ -181,12 +181,14 @@ describe("redo a proposal over /api", () => {
     const res = await redo(APPROVE);
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body).toMatchObject({ ok: true, redoOf: old.id });
-    // Both wait: the new one marked as the redo, the old one as replaced, for the human to reject.
+    expect(body).toMatchObject({ ok: true, redoOf: old.id, archived: `refs/thelibrary/replaced/${old.id}` });
+    // Only the redo waits; the original is archived and listed read-only.
     const now = await new DreamReviews(kb).list();
-    expect(now.map((r) => r.id).sort()).toEqual([old.id, body.id].sort());
-    expect(now.find((r) => r.id === body.id)).toMatchObject({ kind: "proposal", redoOf: old.id });
-    expect(now.find((r) => r.id === old.id)).toMatchObject({ replacedBy: body.id });
+    expect(now.map((r) => r.id)).toEqual([body.id]);
+    expect(now[0]).toMatchObject({ kind: "proposal", redoOf: old.id });
+    const replaced = await fetch(`${base}/api/dream/replaced`, { headers: { Authorization: `Bearer ${PROPOSE}` } });
+    expect(replaced.status).toBe(200);
+    expect(await replaced.json()).toMatchObject([{ id: old.id, ref: `refs/thelibrary/replaced/${old.id}` }]);
     expect(existsSync(path.join(root, "billing.md"))).toBe(false); // still only proposed
   }, 30_000);
 });

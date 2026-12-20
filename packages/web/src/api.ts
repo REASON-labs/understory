@@ -99,12 +99,8 @@ export interface DreamReview {
   filesChanged: string[];
   base: string;
   liveCommitsSince: number;
-  /** A proposal made by Redo: the id of the proposal it redoes. */
+  /** A proposal made by Redo: the id of the original, archived at refs/thelibrary/replaced/<id>. */
   redoOf?: string;
-  /** A pending proposal that redoes this one: check that one, then reject this. */
-  replacedBy?: string;
-  /** The redo in replacedBy was already accepted: reject this one. */
-  replacedMerged?: boolean;
 }
 
 /** The parts of /api/dream/status the UI uses. */
@@ -150,8 +146,6 @@ export type AcceptResult =
   | { ok: false; reason: "forgotten"; files: string[]; message: string }
   /** A redo of this proposal is running. */
   | { ok: false; reason: "busy"; message: string }
-  /** A redo of this proposal was already accepted. */
-  | { ok: false; reason: "replaced"; by: string; message: string }
   | { ok: false; reason: "error"; message: string };
 
 /** One review's outcome in Merge all. */
@@ -168,7 +162,7 @@ export type AcceptAllResult =
   | { ok?: false; reason?: string; message?: string; error?: string };
 
 export type RedoResult =
-  | { ok: true; id: string; branch: string; redoOf: string }
+  | { ok: true; id: string; branch: string; redoOf: string; archived: string }
   | { ok: false; reason: "not_found" }
   | { ok: false; reason: string; message: string };
 

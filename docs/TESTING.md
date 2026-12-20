@@ -578,8 +578,8 @@ stop_server s12f
 ```
 - **G2c-f1** merge all with the full token answers **403**; without ids it answers **400**. PASS.
 - **G2c-f2** with the approval token it answers `ok: true`; the older proposal is `accepted`. If the newer one is `conflict` (depends on what the model wrote), it is still listed. PASS.
-- **G2c-f3** redo of a still-pending proposal answers `ok: true` with a new `id` and `redoOf` = the old id; the review list holds both, the new one with `redoOf` and the old one with `replacedBy`, and nothing new is live until it is accepted. If nothing was pending, skip. PASS.
-- **G2c-f4** in the web UI: **Merge all (n)** asks to confirm with the count, then shows "N merged, M need a redo"; a conflicting proposal shows **Redo on current notes**, and **Redo all conflicting** redoes them one at a time; each old one then shows "Replaced by …: check the new one, then Reject this". PASS.
+- **G2c-f3** redo of a still-pending proposal answers `ok: true` with a new `id` and `redoOf` = the old id; the review list holds only the new id (with `redoOf`), `GET /api/dream/replaced` lists the old id, and nothing new is live until it is accepted. If nothing was pending, skip. PASS.
+- **G2c-f4** in the web UI: **Merge all (n)** asks to confirm with the count, then shows "N merged, M need a redo"; a conflicting proposal shows **Redo on current notes**, and **Redo all conflicting** redoes them one at a time; each original then leaves the list and its new proposal shows "Redo of …; the original is kept at refs/thelibrary/replaced/…". PASS.
 
 ### G2d. Dream history, Undo and Dream now
 
