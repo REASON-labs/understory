@@ -189,16 +189,16 @@ function proposalTail(
 }
 
 /**
- * Whether `body` ends in a tail proposalBody wrote whose readable copy then
- * lost its "#" lines (commit.cleanup=strip before the cleanup was fixed).
- * A legacy instruction that merely contains tail-like lines does not match.
+ * The redo links of a tail-shaped block at the end of `body`, verified or
+ * not (an altered readable copy, a cleanup that dropped comment lines). For
+ * the family rule only: a false link can only block a proposal, never let
+ * one land twice. Redo and the displayed redoOf use proposalTail.
  */
-function strippedTail(body: string): boolean {
+function familyLinks(body: string): { redoOf?: string; redoRoot?: string } | null {
+  const verified = proposalTail(body);
+  if (verified) return verified;
   const m = TAIL.exec(body);
-  if (!m) return false;
-  const instruction = Buffer.from(m[3], "base64").toString("utf-8");
-  const stripped = instruction.split("\n").filter((l) => !l.startsWith("#")).join("\n");
-  return stripped !== instruction && squash(body.slice(0, m.index)).endsWith(squash(`Instruction:\n${stripped}`));
+  return m?.[1] ? { redoOf: m[1], redoRoot: m[2] ?? m[1] } : null;
 }
 
 /**
@@ -270,9 +270,10 @@ export function storedInstruction(body: string): StoredInstruction {
     if (!tail.complete) return { ok: false, reason: "truncated" };
     return tail.instruction ? { ok: true, instruction: tail.instruction } : { ok: false, reason: "missing" };
   }
-  // A tail of ours that git's "strip" cleanup altered (it drops "#" lines
-  // from the readable copy): refuse, never read it as legacy text.
-  if (strippedTail(body)) return { ok: false, reason: "truncated" };
+  // A tail-shaped block that does not verify (an altered readable copy, a
+  // cleanup that dropped comment lines, or tail-like text): refuse, never
+  // read it as legacy text.
+  if (TAIL.test(body)) return { ok: false, reason: "truncated" };
   const head = /(^|\n\n)Instruction:\n/.exec(body);
   if (!head) return { ok: false, reason: "missing" };
   const instruction = body.slice(head.index + head[0].length).trim();
@@ -481,7 +482,7 @@ export class DreamReviews {
       for (const [hash, at, subject, ...rest] of records(tips)) {
         if (!isProposal(subject)) continue;
         const sha = hash.trim();
-        const tail = proposalTail(rest.join("\n").trim());
+        const tail = familyLinks(rest.join("\n").trim());
         for (const id of idsBySha.get(sha) ?? []) {
           const fam = familyOf(id, tail);
           family.set(id, fam);
@@ -500,7 +501,7 @@ export class DreamReviews {
       .catch(() => "");
     for (const [hash, subject, ...rest] of records(redos)) {
       if (!isProposal(subject)) continue;
-      const tail = proposalTail(rest.join("\n").trim());
+      const tail = familyLinks(rest.join("\n").trim());
       if (tail?.redoOf) {
         const fam = familyOf("", tail);
         if (!merged.has(fam)) merged.set(fam, hash.trim());
@@ -522,7 +523,7 @@ export class DreamReviews {
       for (const [hash, subject, ...rest] of records(tips)) {
         const hit = byTip.get(hash.trim());
         if (!hit || !isProposal(subject)) continue;
-        const fam = familyOf(hit.id, proposalTail(rest.join("\n").trim()));
+        const fam = familyOf(hit.id, familyLinks(rest.join("\n").trim()));
         if (!merged.has(fam)) merged.set(fam, hit.merge);
       }
     }
@@ -1476,6 +1477,9 @@ function gitStdin(cwd: string, args: string[], input: string): Promise<string> {
     child.stderr.on("data", (d) => (err += d));
     child.on("error", reject);
     child.on("close", (code) => (code === 0 ? resolve(out) : reject(new Error(err.trim() || `git ${args.join(" ")} exited ${code}`))));
+    // git can exit before reading all of stdin (a failing hook): the write
+    // then fails with EPIPE. Not fatal; "close" reports git's exit and stderr.
+    child.stdin.on("error", () => {});
     child.stdin.end(input);
   });
 }

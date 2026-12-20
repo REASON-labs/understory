@@ -298,7 +298,6 @@ const FINAL_REDO_REFUSALS = new Set([
   "no_instruction",
   "truncated",
   "already_redone",
-  "original_pending",
   "changed",
   "already_merged",
   "forgotten",
@@ -400,6 +399,8 @@ function ReviewCard({
           // Offer Redo again only when another try could work, not after a final refusal.
           conflict: !FINAL_REDO_REFUSALS.has(result.reason),
         });
+        // Not the review shown, or merged already: reload so the card shows what is there now.
+        if (result.reason === "changed" || result.reason === "already_merged") onChanged();
       }
     } catch (e) {
       setOutcome({ kind: "error", text: String(e), conflicts: outcome?.kind === "error" ? outcome.conflicts : undefined, conflict: true });

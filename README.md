@@ -628,9 +628,15 @@ is merged or run again.
   can make a cut one read back much shorter, so any of those at 1500
   characters or more is refused (re-send it by hand). New proposals store the
   exact instruction (base64, up to 20000 characters, a cut is marked) besides
-  the readable copy; the review commit is written verbatim (whatever
-  `commit.cleanup` says), and a tail that does not match its readable copy is
-  refused as possibly cut, never read as old-format text. Redo never writes a note itself.
+  the readable copy. The review commit always uses git's `whitespace`
+  cleanup, whatever `commit.cleanup` says (trailing spaces trimmed, runs of
+  blank lines collapsed; no comment lines removed), and the tail is checked
+  with whitespace squashed. Redo refuses (`409`, `truncated`) any body that
+  ends in a tail-shaped block (`Instruction-Base64:` and `Instruction-End:`
+  lines, optionally after `Redo-Of:`/`Redo-Root:`) whose decoded instruction
+  does not match the readable copy before it; such a body is never read as
+  old-format text. Its `Redo-Of`/`Redo-Root` lines still count for the family
+  rule (a false link can only block, never let an instruction land twice). Redo never writes a note itself.
 - Known limits: a redo request waits for the whole agent run (one model run
   per proposal; closing the browser does not stop it), and review summaries
   now carry the readable instruction copy, up to 20000 characters, in
