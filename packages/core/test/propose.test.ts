@@ -524,6 +524,35 @@ describe("redo a proposal on current notes", () => {
     expect(await exists("billing-2.md")).toBe(false);
   });
 
+  it("reports a merge as merged even when the branch cannot be deleted afterwards", async () => {
+    const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    const reviews = new DreamReviews(kb);
+    const lock = path.join(root, ".git", "refs", "heads", "dream", `${a}.lock`);
+    await fs.writeFile(lock, ""); // git cannot delete the branch while this exists
+
+    expect(await reviews.accept(a)).toMatchObject({ ok: true });
+    expect(await exists("billing.md")).toBe(true);
+    expect(await reviews.list()).toEqual([]);
+
+    await fs.rm(lock);
+    expect(await reviews.accept(a)).toMatchObject({ ok: false, reason: "already_merged" });
+    expect(branches()).toEqual([]);
+    expect(await occurrences("billing.md", "# /billing.md")).toBe(1);
+  });
+
+  it("a merged leftover redo does not count as pending for its original", async () => {
+    const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
+    const b = await handRedo("/billing-2.md", a); // crash: A never archived
+    const reviews = new DreamReviews(kb);
+    const tip = sha(`refs/heads/dream/${b}`);
+    expect((await reviews.accept(b)).ok).toBe(true);
+    execFileSync("git", ["-C", root, "branch", `dream/${b}`, tip]); // B's branch survived a crash
+
+    // A is blocked by B's merged commit, not by a "pending" B nobody can see.
+    expect((await reviews.list()).find((r) => r.id === a)).toMatchObject({ replacedMerged: true });
+    expect(await reviews.accept(a)).toMatchObject({ ok: false, reason: "replaced", message: expect.stringMatching(/already accepted/) });
+  });
+
   it("acts on a review only while it is at the commit that was shown (an id reused by another review)", async () => {
     const a = (await proposeMutation(kb, "add billing", {}, writes("/billing.md"))).review!.id;
     const reviews = new DreamReviews(kb);

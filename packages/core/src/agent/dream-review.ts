@@ -412,6 +412,8 @@ export class DreamReviews {
       "for-each-ref",
       "--sort=creatordate",
       "--format=%(objectname) %(refname)",
+      // Not a merged leftover (a crash before its branch was deleted): not pending.
+      "--no-merged=HEAD",
       `refs/heads/${DREAM_BRANCH_PREFIX}`,
     ]);
     const idsBySha = new Map<string, string[]>();
@@ -613,8 +615,10 @@ export class DreamReviews {
         const result = await this.git.commit(
           `${DREAM_COMMIT_PREFIX} accept ${branch} (${filesChanged.length} concept(s))`
         );
-        await this.git.raw(["branch", "-D", branch]);
         const commit = result.commit || (await this.git.revparse(["HEAD"])).trim();
+        // Merged: report it as merged even if the branch cannot be deleted
+        // now. The leftover is then not listed, and settled() removes it.
+        await this.git.raw(["branch", "-D", branch]).catch(() => {});
         return {
           ok: true,
           commit,
@@ -943,7 +947,7 @@ export class DreamReviews {
         // A redo whose own original is still pending (a crash before it was
         // archived): settle that one first, or the chain would fork.
         const own = proposalTail(body);
-        if (own?.redoOf && (await this.exists(own.redoOf))) {
+        if (own?.redoOf && (await this.pendingReview(own.redoOf))) {
           return {
             ok: false,
             reason: "original_pending",
@@ -1086,6 +1090,12 @@ export class DreamReviews {
       await this.git.raw(["update-ref", "-d", `refs/heads/${DREAM_BRANCH_PREFIX}${id}`, tip]);
       return true;
     });
+  }
+
+  /** A review branch that is really pending: it exists and is not a merged leftover. */
+  private async pendingReview(id: string): Promise<boolean> {
+    const tip = ID_PATTERN.test(id) ? await this.tip(id) : "";
+    return tip !== "" && (await this.git.raw(["merge-base", "HEAD", tip]).catch(() => "")).trim() !== tip;
   }
 
   private async exists(id: string): Promise<boolean> {

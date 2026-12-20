@@ -138,7 +138,8 @@ export function ReviewsView({
         <div className="mt-6 space-y-6">
           {status.reviews.map((r) => (
             <ReviewCard
-              key={r.id}
+              // By commit: a reused id is another review, so its card starts fresh (diff, outcome).
+              key={r.sha ?? r.id}
               review={r}
               batchConflicts={batchConflicts.get(r.id)}
               onChanged={onChanged}
