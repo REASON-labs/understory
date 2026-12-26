@@ -41,6 +41,17 @@ A personal knowledge base that follows the Open Knowledge Format: plain markdown
 - **Windows**: git is slow (tests that use it set long timeouts), temp-dir cleanup needs `maxRetries`, and a git checkout may use CRLF, so compare file content with line endings normalised. Never create a test bundle inside this repository: git would autocommit into it (`make-test-bundle` refuses).
 - **Generated source via shell heredocs** can lose backslashes in this environment; prefer the editor tools for regexes and escapes.
 
+## Git workflow
+- **Remotes:** `origin` (Forgejo, `REASON-LABS/understory`) is the main one: push branches and open PRs there. GitHub is a push mirror Forgejo fills; never push or open PRs on it.
+- **Branches:** there is no `dev` branch, and creating one is Jay's decision. Name yours `agent/<short-name>`, start it from `origin/main`, and open the PR into `main`.
+- **Commits:** author and committer `Jay <contact@reason.direct>`. The subject is a short sentence saying what changed, often with a prefix (`fix:`, `feat:`, `docs:`, `web:`, `Reviews:`); the body says what and why.
+- **Never force push.**
+- **Check:** wait for `CI / test (pull_request)` (`.forgejo/workflows/ci.yml`) to be green on the final commit. Branch protection does not enforce it, so this rule does.
+- **Merge:** stop once the PR is open. Only Jay merges into `main`, with a merge commit.
+- **Hold a PR:** start its title with `WIP:` and it cannot be merged.
+- **Only Jay:** merging or pushing to `main`, `v*` tags (they publish the container image), deploying (including at the checkpoints below), creating long-lived branches, changing branch protection. Upstream posts: see Working agreements 8.
+- `docs/git-process.md` is an older write-up for several repos. For this repo, follow this section.
+
 ## Working agreements
 How changes land here. Keep to these; they exist because a deep stack of PRs and an untested merge both cost us time.
 
