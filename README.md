@@ -188,6 +188,8 @@ claude mcp add --transport http ustory http://host:3800/mcp \
 
 The stdio transport needs no token — it's a local process spawned by the client.
 
+The token is checked before the request body is read. A request to `/mcp`, `/api` or `/admin` with a missing or wrong token is answered `401` without its body being buffered or parsed, so only a caller the server accepts can make it read up to the 4 MB body limit. (With no `AUTH_TOKEN` the server is open and reads every body.)
+
 **The default is open, and `memory_forget` is reachable.** With no `AUTH_TOKEN`, anyone who can reach the port can call `memory_add`, `memory_update`, `memory_forget` and `memory_maintain`. The server prints a warning at startup when auth is off and it listens on all interfaces. Set `AUTH_REQUIRED=true` to make it refuse to start without a token, and use `BIND_ADDRESS` (compose) or `HOST` (running node directly) to keep the port off networks you do not trust, for example `BIND_ADDRESS=127.0.0.1` or your Tailscale IP. In Docker the port mapping decides who can connect; `HOST` alone does not.
 
 #### Read-only access

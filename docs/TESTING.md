@@ -464,10 +464,14 @@ curl -s -o /dev/null -w "tree no token:   %{http_code}\n" http://localhost:3821/
 curl -s -o /dev/null -w "tree with token: %{http_code}\n" -H "Authorization: Bearer secret123" http://localhost:3821/api/tree
 curl -s -D - -o /dev/null -H "Origin: http://evil.example" -H "Authorization: Bearer secret123" http://localhost:3821/api/tree | grep -ic access-control-allow-origin
 curl -s -X POST -H "Authorization: Bearer secret123" -H "Content-Type: application/json" -d '{bad' http://localhost:3821/api/chat | head -c 120; echo
+# The token is checked before the body is read: a wrong token with the same bad JSON is 401, not 400.
+curl -s -o /dev/null -w "bad token, bad JSON on /api: %{http_code}\n" -X POST -H "Authorization: Bearer wrong" -H "Content-Type: application/json" -d '{bad' http://localhost:3821/api/chat
+curl -s -o /dev/null -w "bad token, bad JSON on /mcp: %{http_code}\n" -X POST -H "Authorization: Bearer wrong" -H "Content-Type: application/json" -d '{bad' http://localhost:3821/mcp
 stop_server s10
 ```
 PASS: `200`, `401`, `200`; the CORS count is `0` (no header for a foreign origin);
-the bad JSON gets a JSON error, not an HTML page.
+the bad JSON gets a JSON error, not an HTML page; both wrong-token lines say `401`
+(a `400` there means the body was parsed before the token was checked).
 Then `AUTH_REQUIRED=true` without a token: start the server with that and no
 `AUTH_TOKEN`: PASS if it refuses to start and the log says so.
 
