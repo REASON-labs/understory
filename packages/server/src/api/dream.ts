@@ -90,7 +90,7 @@ export function dreamRouter(kb: KnowledgeBase, label: string | null = null): Rou
    * An approval route (APPROVAL_ROUTES). Registered before the :id routes.
    */
   // express.json() here only matters when the router is mounted on its own
-  // (tests); in the app the app-wide parser has already read the body.
+  // (tests); in the app the parser mounted on /api, after the token check, has already read the body.
   router.post("/dream/reviews/accept-all", express.json(), async (req, res) => {
     const r = reviews();
     if (!r) return void res.status(404).json({ ok: false, reason: "not_found", error: "reviews need GIT_AUTOCOMMIT=true" });

@@ -1,4 +1,5 @@
 import express, { type Response, type Router } from "express";
+import { jsonBody } from "./app.js";
 import { bearerToken, tokenMatches } from "./auth.js";
 import { ProfileError, type ProfileRegistry } from "./profiles.js";
 
@@ -34,6 +35,10 @@ export function adminRouter(
     }
     next();
   });
+
+  // Only now, with the admin token accepted, is a request body read. The app
+  // mounts no parser in front of /admin (see buildApp).
+  router.use(jsonBody());
 
   router.get("/profiles", async (_req, res) => {
     try {

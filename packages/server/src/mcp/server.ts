@@ -36,6 +36,13 @@ const ADDITIVE = { readOnlyHint: false, destructiveHint: false, idempotentHint: 
 const PROPOSE_NOTE =
   "\n\nPROPOSE-ONLY ACCESS: this change is not applied. It is made in a copy of the memory and waits " +
   "as a review until a human accepts it, so it will not show up in queries until then.";
+/**
+ * Most tags a filter may name. The limit is what lets zod (4.6.6 or later)
+ * refuse an oversized array at once: without one it checks every element and
+ * reports each bad one, so a large array of bad values in a small request
+ * became a reply of many megabytes (GHSA-mrhx-c7xc-m3w5).
+ */
+const MAX_TAGS = 50;
 const DESTRUCTIVE = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } as const;
 
 export async function buildMcpServer(
@@ -99,6 +106,7 @@ export async function buildMcpServer(
           ),
         tags: z
           .array(z.string())
+          .max(MAX_TAGS)
           .optional()
           .describe("Restrict to concepts carrying ALL of these tags"),
         directory: z
@@ -373,7 +381,7 @@ export async function buildMcpServer(
       inputSchema: {
         query: z.string().describe("Keywords. May be empty when filtering by type, tags or directory only."),
         type: z.string().optional().describe("Exact concept type filter"),
-        tags: z.array(z.string()).optional().describe("Require ALL of these tags"),
+        tags: z.array(z.string()).max(MAX_TAGS).optional().describe("Require ALL of these tags"),
         directory: z.string().optional().describe('Restrict to one directory subtree, e.g. "/services"'),
         limit: z.number().int().min(1).max(50).optional().describe("Most hits to return (default 10, max 50)"),
       },

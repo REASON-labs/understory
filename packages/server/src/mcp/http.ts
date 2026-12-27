@@ -37,7 +37,7 @@ export function mcpRouter(kb: KnowledgeBase): Router {
       server.close();
     });
     await server.connect(transport);
-    // express.json() already parsed the body; pass it so the transport doesn't
+    // The app parsed the body after the token check; pass it so the transport doesn't
     // try to re-read the consumed stream.
     await transport.handleRequest(req, res, req.body);
   };

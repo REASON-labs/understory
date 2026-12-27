@@ -44,6 +44,33 @@ export function resolveCorsOrigin(env: NodeJS.ProcessEnv = process.env): cors.Co
   };
 }
 
+/** Largest JSON request body accepted, on every route that takes one. */
+export const JSON_BODY_LIMIT = "4mb";
+
+/**
+ * The JSON body parser. Mount it only AFTER the route's token check: see
+ * buildApp. One definition, so /mcp, /api and /admin share the same limit.
+ */
+export const jsonBody = (): RequestHandler => express.json({ limit: JSON_BODY_LIMIT });
+
+/**
+ * /mcp: a POST whose body our parser did not read is refused, so the MCP
+ * transport never reads a body the tool guard has not seen. The parser skips a
+ * Content-Type it does not accept as JSON, while the transport's own check is
+ * looser (it trims characters the parser does not), and a call that slipped
+ * between the two would reach the transport unguarded. Tools a token may not
+ * use are disabled on its server as well, so this closes the gap rather than
+ * a hole.
+ */
+export const requireParsedMcpBody: RequestHandler = (req, res, next) => {
+  if (req.method !== "POST" || req.body !== undefined) return next();
+  res.status(415).json({
+    jsonrpc: "2.0",
+    id: null,
+    error: { code: -32000, message: "unsupported media type: POST /mcp needs a JSON body sent with Content-Type: application/json" },
+  });
+};
+
 /**
  * The HTTP application: /mcp and /api are served from whichever memory the
  * host resolves the request to, so the same wiring covers one bundle and
@@ -69,9 +96,18 @@ export function buildApp(host: MemoryHost, options: AppOptions = {}): Express {
       methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     })
   );
-  app.use(express.json({ limit: "4mb" }));
 
   if (options.health) app.use(options.health);
+
+  // The request body is read only after the token is accepted. Parsing it
+  // first, for every path, let anyone who could reach the port make the server
+  // buffer and parse up to the limit without presenting a credential. So the
+  // parser is mounted per route, behind `authenticate` (and /admin mounts its
+  // own behind the admin token). A request refused for its token (401), or on
+  // /api for what its token may do (403), never has its body read into memory;
+  // the /mcp tool guard has to read the body to see which tool is called. Paths
+  // that take no body (health, the web UI) never parse one.
+  const parseBody = jsonBody();
 
   // Routers close over one KnowledgeBase, so build them once per memory and
   // dispatch each request to the set belonging to the memory it resolved to.
@@ -90,13 +126,17 @@ export function buildApp(host: MemoryHost, options: AppOptions = {}): Express {
 
   const authenticate: RequestHandler = (req, res, next) => host.authenticate(req, res, next);
 
-  app.use("/mcp", authenticate, mcpAccessGuard, (req, res, next) => routersFor(memoryOf(res).kb, memoryOf(res).profile).mcp(req, res, next));
+  // mcpAccessGuard reads the JSON-RPC body (which tool is being called), so it
+  // runs after the parser.
+  app.use("/mcp", authenticate, parseBody, requireParsedMcpBody, mcpAccessGuard, (req, res, next) => routersFor(memoryOf(res).kb, memoryOf(res).profile).mcp(req, res, next));
 
   // Which memory this caller is talking to — lets the UI label the profile.
   app.get("/api/profile", authenticate, (_req, res) => {
     res.json({ mode: host.mode, profile: memoryOf(res).profile });
   });
-  app.use("/api", authenticate, apiAccessGuard, (req, res, next) => routersFor(memoryOf(res).kb, memoryOf(res).profile).api(req, res, next));
+  // apiAccessGuard decides on the method and path alone, so a token that may
+  // not make this request is refused before its body is read too.
+  app.use("/api", authenticate, apiAccessGuard, parseBody, (req, res, next) => routersFor(memoryOf(res).kb, memoryOf(res).profile).api(req, res, next));
 
   if (options.admin) app.use("/admin", options.admin);
 

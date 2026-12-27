@@ -464,10 +464,14 @@ curl -s -o /dev/null -w "tree no token:   %{http_code}\n" http://localhost:3821/
 curl -s -o /dev/null -w "tree with token: %{http_code}\n" -H "Authorization: Bearer secret123" http://localhost:3821/api/tree
 curl -s -D - -o /dev/null -H "Origin: http://evil.example" -H "Authorization: Bearer secret123" http://localhost:3821/api/tree | grep -ic access-control-allow-origin
 curl -s -X POST -H "Authorization: Bearer secret123" -H "Content-Type: application/json" -d '{bad' http://localhost:3821/api/chat | head -c 120; echo
+# The token is checked before the body is read: a wrong token with the same bad JSON is 401, not 400.
+curl -s -o /dev/null -w "bad token, bad JSON on /api: %{http_code}\n" -X POST -H "Authorization: Bearer wrong" -H "Content-Type: application/json" -d '{bad' http://localhost:3821/api/chat
+curl -s -o /dev/null -w "bad token, bad JSON on /mcp: %{http_code}\n" -X POST -H "Authorization: Bearer wrong" -H "Content-Type: application/json" -d '{bad' http://localhost:3821/mcp
 stop_server s10
 ```
 PASS: `200`, `401`, `200`; the CORS count is `0` (no header for a foreign origin);
-the bad JSON gets a JSON error, not an HTML page.
+the bad JSON gets a JSON error, not an HTML page; both wrong-token lines say `401`
+(a `400` there means the body was parsed before the token was checked).
 Then `AUTH_REQUIRED=true` without a token: start the server with that and no
 `AUTH_TOKEN`: PASS if it refuses to start and the log says so.
 
@@ -511,6 +515,9 @@ time mc memory_search '{"query":"dana"}' | head -5
 mc memory_read '{"path":"/people/dana.md"}' | head -5
 mc memory_read '{"path":"/.git/config"}' | head -2
 mc memory_list '{}' | head -10
+tags() { node -e 'console.log(JSON.stringify({query:"dana",tags:Array.from({length:+process.argv[1]},(_,i)=>"t"+i)}))' "$1"; }
+mc memory_search "$(tags 50)" | head -2
+mc memory_search "$(tags 51)" 2>&1 | head -2
 stop_server s12a
 ```
 The model URL points at a closed port, so anything that needed the model would fail.
@@ -518,6 +525,7 @@ The model URL points at a closed port, so anything that needed the model would f
 - **G2a-2** `memory_read` prints Dana's frontmatter and body. PASS.
 - **G2a-3** `memory_read` of `/.git/config` is refused. PASS.
 - **G2a-4** `memory_list` prints the tree. PASS.
+- **G2a-5** the tag filter takes at most 50 tags (the same limit applies to `memory_query`): the call with 50 answers normally (`No keyword matches ...`, since no concept has those tags), the call with 51 is refused with `Too big: expected array to have <=50 items at tags`. PASS.
 
 ### G2b. Approval token (`AUTH_TOKEN_APPROVE`)
 
