@@ -9,10 +9,13 @@ import { buildApp } from "../src/app.js";
 import { singleMemoryHost } from "../src/host.js";
 
 /**
- * The server validates MCP tool arguments with zod 4 (4.6.6 or later). zod 3,
- * and zod 4 before that, reported one issue for every bad element of an array
- * with no cap (GHSA-mrhx-c7xc-m3w5), so a large array of bad values made the
- * server build, and send back, a reply many times the size of the request.
+ * A large array of bad values in tool arguments must be refused at once.
+ * zod reports one issue for every bad element of an array, with no cap
+ * (GHSA-mrhx-c7xc-m3w5): 100,000 zeros in `tags`, a request of about 200 KB,
+ * came back as a 6 MB error. zod 4.6.6 and later stop at the length check
+ * when the array has a limit, so the fix is the two together: zod 4 in the
+ * server and a limit on the array (MAX_TAGS in mcp/server.ts). With zod 3 the
+ * limit alone does not help; with zod 4 and no limit neither does.
  */
 
 let root: string;
@@ -35,22 +38,39 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
 
+async function call(name: string, args: Record<string, unknown>): Promise<{ status: number; text: string }> {
+  const res = await fetch(base + "/mcp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: "Bearer full-token-123" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+  });
+  return { status: res.status, text: await res.text() };
+}
+
 describe("an oversized array of bad values in tool arguments", () => {
-  it("memory_search with 200,000 non-string tags gets a short error, not one issue per element", async () => {
-    const res = await fetch(base + "/mcp", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: "Bearer full-token-123" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: { name: "memory_search", arguments: { query: "x", tags: new Array(200_000).fill(0) } },
-      }),
-    });
-    const text = await res.text();
-    expect(res.status).toBe(200);
-    expect(text).toMatch(/error/i);
-    // With zod 3 this reply is about 9.9 MB.
-    expect(text.length).toBeLessThan(200_000);
+  // Several sizes: below, at and above the point where an uncapped zod overflowed its stack.
+  for (const size of [1_000, 100_000, 300_000]) {
+    for (const [tool, args] of [
+      ["memory_search", { query: "x" }],
+      ["memory_query", { question: "x" }],
+    ] as const) {
+      it(`${tool} with ${size.toLocaleString("en-US")} non-string tags is refused by the length limit, in one short error`, async () => {
+        const { status, text } = await call(tool, { ...args, tags: new Array(size).fill(0) });
+        expect(status).toBe(200);
+        const reply = JSON.parse(text) as { result?: { isError?: boolean; content?: { text: string }[] }; error?: { message: string } };
+        const message = reply.error?.message ?? reply.result?.content?.[0]?.text ?? "";
+        expect(reply.error !== undefined || reply.result?.isError === true).toBe(true);
+        // The validation error for the length, not a crash that happens to be short.
+        expect(message).toMatch(/tags/);
+        expect(message).toMatch(/too big|at most|<=\s*50|50/i);
+        expect(message).not.toMatch(/call stack/i);
+        expect(text.length).toBeLessThan(2_000);
+      });
+    }
+  }
+
+  it("up to 50 tags are accepted", async () => {
+    const { text } = await call("memory_search", { query: "x", tags: Array.from({ length: 50 }, (_, i) => `t${i}`) });
+    expect(JSON.parse(text).result.isError ?? false).toBe(false);
   });
 });
