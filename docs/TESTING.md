@@ -515,6 +515,9 @@ time mc memory_search '{"query":"dana"}' | head -5
 mc memory_read '{"path":"/people/dana.md"}' | head -5
 mc memory_read '{"path":"/.git/config"}' | head -2
 mc memory_list '{}' | head -10
+tags() { node -e 'console.log(JSON.stringify({query:"dana",tags:Array.from({length:+process.argv[1]},(_,i)=>"t"+i)}))' "$1"; }
+mc memory_search "$(tags 50)" | head -2
+mc memory_search "$(tags 51)" 2>&1 | head -2
 stop_server s12a
 ```
 The model URL points at a closed port, so anything that needed the model would fail.
@@ -522,6 +525,7 @@ The model URL points at a closed port, so anything that needed the model would f
 - **G2a-2** `memory_read` prints Dana's frontmatter and body. PASS.
 - **G2a-3** `memory_read` of `/.git/config` is refused. PASS.
 - **G2a-4** `memory_list` prints the tree. PASS.
+- **G2a-5** the tag filter takes at most 50 tags (the same limit applies to `memory_query`): the call with 50 answers normally (`No keyword matches ...`, since no concept has those tags), the call with 51 is refused with `Too big: expected array to have <=50 items at tags`. PASS.
 
 ### G2b. Approval token (`AUTH_TOKEN_APPROVE`)
 

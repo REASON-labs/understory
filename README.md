@@ -385,7 +385,7 @@ Memory is a graph, not a pile of notes, and graphs rot: concepts go **orphaned**
 
 - **Write-time linking** — new knowledge either enriches the concept it belongs to (an attribute of an existing entity is patched in, not filed separately) or, when it's a distinct entity, is created *and* back-linked from related concepts. Contradictions are superseded in place, never left standing alongside the old value.
 - **`memory_maintain`** — a deterministic lint (orphans + broken links, surfaced in `memory_status` under `graph`) drives an internal agent to wire orphans into related concepts and fix dangling links. Run it periodically to counter drift; it's a no-op when the graph is already healthy.
-- **`memory_search`, `memory_read`, `memory_list`** — deterministic (no LLM), instant: keyword search (with the same `type`, `tags` and `directory` filters as `memory_query`), one concept in full exactly as stored, and the directory layout. For agents that only need to find or quote something, they skip the model call that `memory_query` makes. Search is literal, not semantic. `memory_read` reads concept files only (`.md`, never a dotfile or dot-folder).
+- **`memory_search`, `memory_read`, `memory_list`** — deterministic (no LLM), instant: keyword search (with the same `type`, `tags` and `directory` filters as `memory_query`; `tags` takes at most 50 in both, and a longer list is refused with a validation error), one concept in full exactly as stored, and the directory layout. For agents that only need to find or quote something, they skip the model call that `memory_query` makes. Search is literal, not semantic. `memory_read` reads concept files only (`.md`, never a dotfile or dot-folder).
 - **`memory_explain`** — deterministic (no LLM): for one concept, its recorded `sources` (with the agent run that wrote it), its change history (git when `GIT_AUTOCOMMIT` is on, otherwise `log.md`), and what links to and from it. Missing evidence is reported as a caveat rather than guessed.
 
 ### Scoped queries
@@ -396,7 +396,7 @@ Memory is a graph, not a pile of notes, and graphs rot: concepts go **orphaned**
 {
   "question": "what are the rate limits?",
   "type": "policy",          // exact concept type
-  "tags": ["billing"],       // ALL must match
+  "tags": ["billing"],       // ALL must match; at most 50 tags
   "directory": "/services"   // restrict to a subtree
 }
 ```
