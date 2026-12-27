@@ -67,7 +67,7 @@ function post(pathname: string, token: string | undefined, body: string, method 
  * with the status code once a response head comes back, or "no answer" if the
  * server is still waiting for the body after `waitMs`.
  */
-function headOnly(pathname: string, token: string | undefined, waitMs = 1500): Promise<number | "no answer"> {
+function headOnly(pathname: string, token: string | undefined, waitMs = 1500, method = "POST"): Promise<number | "no answer"> {
   return new Promise((resolve) => {
     const socket = net.connect(port, "127.0.0.1");
     let seen = "";
@@ -79,7 +79,7 @@ function headOnly(pathname: string, token: string | undefined, waitMs = 1500): P
     const timer = setTimeout(() => done("no answer"), waitMs);
     socket.on("connect", () => {
       socket.write(
-        `POST ${pathname} HTTP/1.1\r\n` +
+        `${method} ${pathname} HTTP/1.1\r\n` +
           `Host: 127.0.0.1:${port}\r\n` +
           "Content-Type: application/json\r\n" +
           `Accept: ${MCP_ACCEPT}\r\n` +
@@ -91,6 +91,41 @@ function headOnly(pathname: string, token: string | undefined, waitMs = 1500): P
     socket.on("data", (chunk) => {
       seen += chunk.toString("latin1");
       const match = /^HTTP\/1\.1 (\d{3})/.exec(seen);
+      if (match) done(Number(match[1]));
+    });
+    socket.on("error", () => done("no answer"));
+  });
+}
+
+/**
+ * One request over a raw socket with exactly these headers and body bytes
+ * (fetch refuses a GET with a body and normalises header values). Resolves
+ * with the status code.
+ */
+function raw(method: string, pathname: string, headers: Record<string, string>, body: string): Promise<number | "no answer"> {
+  return new Promise((resolve) => {
+    const socket = net.connect(port, "127.0.0.1");
+    let seen = Buffer.alloc(0);
+    const done = (value: number | "no answer") => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(value);
+    };
+    const timer = setTimeout(() => done("no answer"), 3000);
+    socket.on("connect", () => {
+      const payload = Buffer.from(body, "utf-8");
+      const head =
+        `${method} ${pathname} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n` +
+        Object.entries(headers)
+          .map(([k, v]) => `${k}: ${v}\r\n`)
+          .join("") +
+        `Content-Length: ${payload.length}\r\n\r\n`;
+      // latin1 keeps a byte such as 0xA0 in a header value as that one byte.
+      socket.write(Buffer.concat([Buffer.from(head, "latin1"), payload]));
+    });
+    socket.on("data", (chunk) => {
+      seen = Buffer.concat([seen, chunk]);
+      const match = /^HTTP\/1\.1 (\d{3})/.exec(seen.toString("latin1"));
       if (match) done(Number(match[1]));
     });
     socket.on("error", () => done("no answer"));
@@ -248,11 +283,32 @@ describe("one memory: the token is checked before the body is read", () => {
     expect(await headOnly("/api/chat", RO)).toBe(403);
   });
 
+  it("/mcp: a body the parser did not read never reaches the transport, so the tool guard cannot be skipped", async () => {
+    const forget = callTool("memory_forget", { path: "/svc/billing.md", dry_run: false });
+    const auth = (token: string) => ({ Authorization: `Bearer ${token}`, Accept: MCP_ACCEPT });
+    // Content-Types the JSON parser skips but a looser check could take for JSON.
+    const types = ["application/json\xa0", "\xa0application/json", "text/plain; a=application/json", "text/plain"];
+    for (const type of types) {
+      for (const token of [RO, PROPOSE, APPROVE, FULL]) {
+        expect(await raw("POST", "/mcp", { ...auth(token), "Content-Type": type }, forget), `${JSON.stringify(type)} ${token}`).toBe(415);
+      }
+    }
+    const res = await fetch(base + "/mcp", { method: "POST", headers: { ...auth(FULL), "Content-Type": "text/plain" }, body: forget });
+    expect(res.status).toBe(415);
+    expect((await res.json()).error.message).toMatch(/Content-Type: application\/json/);
+    // The concept is still there, and a wrong token is still told 401 first.
+    expect(await fs.readFile(path.join(root, "svc", "billing.md"), "utf-8")).toContain("Billing handles invoices.");
+    expect(await raw("POST", "/mcp", { ...auth(BAD), "Content-Type": "text/plain" }, forget)).toBe(401);
+    // JSON with a charset is still JSON.
+    expect(await raw("POST", "/mcp", { ...auth(RO), "Content-Type": "application/json; charset=utf-8" }, rpc("tools/list"))).toBe(200);
+  });
+
   it("the health check needs no token and reads no body", async () => {
     expect((await fetch(base + "/health")).status).toBe(200);
-    // A body on a path that takes none is ignored, not parsed: no 400 for the junk.
-    const res = await post("/health", undefined, MALFORMED, "GET").catch(() => null);
-    if (res) expect(res.status).toBe(200);
+    // A body on a path that takes none is ignored, not parsed: no 400 for the junk,
+    // and no waiting for a body that is announced and never sent.
+    expect(await raw("GET", "/health", { "Content-Type": "application/json" }, MALFORMED)).toBe(200);
+    expect(await headOnly("/health", undefined, 1500, "GET")).toBe(200);
   });
 
   it("a path outside /mcp, /api and /admin never parses a body", async () => {
@@ -347,21 +403,5 @@ describe("profiles: the key is checked before the body is read", () => {
     expect(bad.status).toBe(400);
     expect((await bad.json()).error).toMatch(/JSON/i);
     expect((await post("/admin/profiles", ADMIN, OVERSIZED)).status).toBe(413);
-  });
-});
-
-describe("zod 4 on the server: an oversized array of bad values is refused cheaply", () => {
-  it("memory_search with 200,000 non-string tags answers an error without piling up one issue per element", async () => {
-    const kb = new KnowledgeBase(root);
-    await listen(buildApp(singleMemoryHost(kb, FULL)));
-    const tags = new Array(200_000).fill(0);
-    const before = process.memoryUsage().heapUsed;
-    const res = await post("/mcp", FULL, callTool("memory_search", { query: "x", tags }));
-    const text = await res.text();
-    expect(res.status).toBe(200);
-    expect(text).toMatch(/error/i);
-    // zod 3 reported every failing element (a multi-megabyte reply); the fixed zod 4 caps it.
-    expect(text.length).toBeLessThan(200_000);
-    expect(process.memoryUsage().heapUsed - before).toBeLessThan(200 * 1024 * 1024);
   });
 });

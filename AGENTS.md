@@ -4,7 +4,7 @@
 A personal knowledge base that follows the Open Knowledge Format: plain markdown concepts with YAML frontmatter, cross-linked into a graph and kept healthy by an internal LLM agent. An MCP server and a web UI query and change it. This repository began as a fork of `thecodacus/understory` and is now maintained on its own as theLibrary; the README's "What this fork adds" lists the differences.
 
 ## Stack
-- **Node.js 20+** (monorepo via pnpm workspaces), **pnpm 10.15**, **TypeScript** everywhere
+- **Node.js 22.12+** (monorepo via pnpm workspaces), **pnpm 10.15**, **TypeScript** everywhere
 - **Vercel AI SDK v5** (`ai`) for the agent loop; **Express 5** for the server; **React + Vite** for the web UI; **simple-git** for history
 - **Docker** for deployment (`docker-compose.yml`, port 3800)
 

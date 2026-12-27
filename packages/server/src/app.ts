@@ -54,6 +54,24 @@ export const JSON_BODY_LIMIT = "4mb";
 export const jsonBody = (): RequestHandler => express.json({ limit: JSON_BODY_LIMIT });
 
 /**
+ * /mcp: a POST whose body our parser did not read is refused, so the MCP
+ * transport never reads a body the tool guard has not seen. The parser skips a
+ * Content-Type it does not accept as JSON, while the transport's own check is
+ * looser (it trims characters the parser does not), and a call that slipped
+ * between the two would reach the transport unguarded. Tools a token may not
+ * use are disabled on its server as well, so this closes the gap rather than
+ * a hole.
+ */
+export const requireParsedMcpBody: RequestHandler = (req, res, next) => {
+  if (req.method !== "POST" || req.body !== undefined) return next();
+  res.status(415).json({
+    jsonrpc: "2.0",
+    id: null,
+    error: { code: -32000, message: "unsupported media type: POST /mcp needs a JSON body sent with Content-Type: application/json" },
+  });
+};
+
+/**
  * The HTTP application: /mcp and /api are served from whichever memory the
  * host resolves the request to, so the same wiring covers one bundle and
  * many profiles.
@@ -85,8 +103,10 @@ export function buildApp(host: MemoryHost, options: AppOptions = {}): Express {
   // first, for every path, let anyone who could reach the port make the server
   // buffer and parse up to the limit without presenting a credential. So the
   // parser is mounted per route, behind `authenticate` (and /admin mounts its
-  // own behind the admin token); a refused request's body is never read into
-  // memory, and paths that take no body (health, the web UI) never parse one.
+  // own behind the admin token). A request refused for its token (401), or on
+  // /api for what its token may do (403), never has its body read into memory;
+  // the /mcp tool guard has to read the body to see which tool is called. Paths
+  // that take no body (health, the web UI) never parse one.
   const parseBody = jsonBody();
 
   // Routers close over one KnowledgeBase, so build them once per memory and
@@ -108,7 +128,7 @@ export function buildApp(host: MemoryHost, options: AppOptions = {}): Express {
 
   // mcpAccessGuard reads the JSON-RPC body (which tool is being called), so it
   // runs after the parser.
-  app.use("/mcp", authenticate, parseBody, mcpAccessGuard, (req, res, next) => routersFor(memoryOf(res).kb, memoryOf(res).profile).mcp(req, res, next));
+  app.use("/mcp", authenticate, parseBody, requireParsedMcpBody, mcpAccessGuard, (req, res, next) => routersFor(memoryOf(res).kb, memoryOf(res).profile).mcp(req, res, next));
 
   // Which memory this caller is talking to — lets the UI label the profile.
   app.get("/api/profile", authenticate, (_req, res) => {
