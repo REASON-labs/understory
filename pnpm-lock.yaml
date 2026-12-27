@@ -29,7 +29,7 @@ importers:
         specifier: ^6.29.2
         version: 6.29.2
       zod:
-        specifier: ^3.24.0
+        specifier: ^3.25.76
         version: 3.25.76
     devDependencies:
       '@types/node':
@@ -49,13 +49,13 @@ importers:
     dependencies:
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.3
-        version: 1.32.3(zod@3.25.76)
+        version: 1.32.3(zod@4.6.7)
       '@thelibrary/core':
         specifier: workspace:*
         version: link:../core
       ai:
         specifier: ^5.0.0
-        version: 5.0.210(zod@3.25.76)
+        version: 5.0.210(zod@4.6.7)
       cors:
         specifier: ^2.8.5
         version: 2.8.6
@@ -63,8 +63,8 @@ importers:
         specifier: ^5.3.0
         version: 5.3.0
       zod:
-        specifier: ^3.24.0
-        version: 3.25.76
+        specifier: ^4.6.7
+        version: 4.6.7
     devDependencies:
       '@types/cors':
         specifier: ^2.8.17
@@ -89,7 +89,7 @@ importers:
     dependencies:
       '@ai-sdk/react':
         specifier: ^2.0.0
-        version: 2.0.212(react@18.3.1)(zod@3.25.76)
+        version: 2.0.212(react@18.3.1)(zod@4.6.7)
       '@shikijs/langs':
         specifier: ^4.3.1
         version: 4.3.1
@@ -101,7 +101,7 @@ importers:
         version: 4.3.1
       ai:
         specifier: ^5.0.0
-        version: 5.0.210(zod@3.25.76)
+        version: 5.0.210(zod@4.6.7)
       d3-force:
         specifier: ^3.0.0
         version: 3.0.0
@@ -2289,6 +2289,9 @@ packages:
   zod@3.25.76:
     resolution: {integrity: sha512-gzUt/qt81nXsFGKIFcC3YnfEAx5NkunCfnDlvuBSSFS02bcXu4Lmea0AFIUwbLWxWPx3d9p8S5QoaujKcNQxcQ==}
 
+  zod@4.6.7:
+    resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
+
   zwitch@2.0.4:
     resolution: {integrity: sha512-bXE4cR/kVZhKZX/RjPEflHaKVhUVl85noU3v6b8apfQEc1x4A+zBxjZ4lN8LqGd6WZ3dl98pY4o717VFmoPp+A==}
 
@@ -2307,6 +2310,13 @@ snapshots:
       '@vercel/oidc': 3.1.0
       zod: 3.25.76
 
+  '@ai-sdk/gateway@2.0.109(zod@4.6.7)':
+    dependencies:
+      '@ai-sdk/provider': 2.0.3
+      '@ai-sdk/provider-utils': 3.0.28(zod@4.6.7)
+      '@vercel/oidc': 3.1.0
+      zod: 4.6.7
+
   '@ai-sdk/openai-compatible@1.0.66(zod@3.25.76)':
     dependencies:
       '@ai-sdk/provider': 2.0.5
@@ -2319,6 +2329,13 @@ snapshots:
       '@standard-schema/spec': 1.1.0
       eventsource-parser: 3.1.0
       zod: 3.25.76
+
+  '@ai-sdk/provider-utils@3.0.28(zod@4.6.7)':
+    dependencies:
+      '@ai-sdk/provider': 2.0.3
+      '@standard-schema/spec': 1.1.0
+      eventsource-parser: 3.1.0
+      zod: 4.6.7
 
   '@ai-sdk/provider-utils@3.0.49(zod@3.25.76)':
     dependencies:
@@ -2336,15 +2353,15 @@ snapshots:
     dependencies:
       json-schema: 0.4.0
 
-  '@ai-sdk/react@2.0.212(react@18.3.1)(zod@3.25.76)':
+  '@ai-sdk/react@2.0.212(react@18.3.1)(zod@4.6.7)':
     dependencies:
-      '@ai-sdk/provider-utils': 3.0.28(zod@3.25.76)
-      ai: 5.0.210(zod@3.25.76)
+      '@ai-sdk/provider-utils': 3.0.28(zod@4.6.7)
+      ai: 5.0.210(zod@4.6.7)
       react: 18.3.1
       swr: 2.4.2(react@18.3.1)
       throttleit: 2.1.0
     optionalDependencies:
-      zod: 3.25.76
+      zod: 4.6.7
 
   '@alloc/quick-lru@5.2.0': {}
 
@@ -2647,7 +2664,7 @@ snapshots:
 
   '@kwsites/promise-deferred@1.1.1': {}
 
-  '@modelcontextprotocol/sdk@1.32.3(zod@3.25.76)':
+  '@modelcontextprotocol/sdk@1.32.3(zod@4.6.7)':
     dependencies:
       '@hono/node-server': 2.2.0(hono@4.13.28)
       ajv: 8.21.0
@@ -2664,8 +2681,8 @@ snapshots:
       json-schema-typed: 8.0.2
       pkce-challenge: 5.0.1
       raw-body: 3.0.2
-      zod: 3.25.76
-      zod-to-json-schema: 3.25.2(zod@3.25.76)
+      zod: 4.6.7
+      zod-to-json-schema: 3.25.2(zod@4.6.7)
     transitivePeerDependencies:
       - supports-color
 
@@ -2997,6 +3014,14 @@ snapshots:
       '@ai-sdk/provider-utils': 3.0.28(zod@3.25.76)
       '@opentelemetry/api': 1.9.0
       zod: 3.25.76
+
+  ai@5.0.210(zod@4.6.7):
+    dependencies:
+      '@ai-sdk/gateway': 2.0.109(zod@4.6.7)
+      '@ai-sdk/provider': 2.0.3
+      '@ai-sdk/provider-utils': 3.0.28(zod@4.6.7)
+      '@opentelemetry/api': 1.9.0
+      zod: 4.6.7
 
   ajv-formats@3.0.1(ajv@8.21.0):
     optionalDependencies:
@@ -4611,10 +4636,12 @@ snapshots:
 
   yallist@3.1.1: {}
 
-  zod-to-json-schema@3.25.2(zod@3.25.76):
+  zod-to-json-schema@3.25.2(zod@4.6.7):
     dependencies:
-      zod: 3.25.76
+      zod: 4.6.7
 
   zod@3.25.76: {}
+
+  zod@4.6.7: {}
 
   zwitch@2.0.4: {}
